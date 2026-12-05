@@ -16,6 +16,8 @@ type TaskRepository interface {
 	FindByIDAndTeam(ctx context.Context, id, teamID uint64) (*model.Task, error)
 	ListByDateRange(ctx context.Context, teamID uint64, startDate, endDate time.Time, status string) ([]model.Task, error)
 	ListByDate(ctx context.Context, teamID uint64, date time.Time, status string, memberID *uint64) ([]model.Task, error)
+	ListUnassigned(ctx context.Context, teamID uint64, date *time.Time) ([]model.Task, error)
+	ClaimTask(ctx context.Context, taskID, teamID, userID uint64, claimedAt time.Time) (bool, error)
 	CountPendingConfirm(ctx context.Context, teamID, assigneeID uint64) (int64, error)
 }
 
@@ -81,6 +83,36 @@ func (r *taskRepo) ListByDate(ctx context.Context, teamID uint64, date time.Time
 	}
 	err := q.Order("status DESC, priority DESC, created_at ASC").Find(&tasks).Error
 	return tasks, err
+}
+
+// ListUnassigned 查询任务大堂中所有「未指定」待抢任务（assignee_id IS NULL 且未完成）。
+func (r *taskRepo) ListUnassigned(ctx context.Context, teamID uint64, date *time.Time) ([]model.Task, error) {
+	var tasks []model.Task
+	q := r.db.WithContext(ctx).
+		Preload("Creator").
+		Where("team_id = ? AND assignee_id IS NULL AND status = ?", teamID, model.TaskStatusTodo)
+	if date != nil {
+		q = q.Where("task_date = ?", date.Format("2006-01-02"))
+	}
+	err := q.Order("task_date ASC, priority DESC, created_at DESC").Find(&tasks).Error
+	return tasks, err
+}
+
+// ClaimTask 使用单条条件 UPDATE 原子抢占「未指定」任务，防止多成员并发抢单冲突。
+func (r *taskRepo) ClaimTask(ctx context.Context, taskID, teamID, userID uint64, claimedAt time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).
+		Model(&model.Task{}).
+		Where("id = ? AND team_id = ? AND assignee_id IS NULL AND status = ?", taskID, teamID, model.TaskStatusTodo).
+		Updates(map[string]any{
+			"assignee_id":    userID,
+			"confirm_status": model.ConfirmStatusConfirmed,
+			"confirmed_at":   claimedAt,
+			"updated_at":     claimedAt,
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
 }
 
 func (r *taskRepo) CountPendingConfirm(ctx context.Context, teamID, assigneeID uint64) (int64, error) {

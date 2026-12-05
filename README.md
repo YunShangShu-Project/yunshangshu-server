@@ -35,11 +35,13 @@
 - `GET /api/v1/auth/me` — 获取当前成员、所属团队与待确认派遣数量（需 `Authorization: Bearer <token>`）
 - `GET /api/v1/team/members` — 获取同团队启用成员列表
 
-### 3. 工作事务模块（需 Bearer Token）
+### 3. 工作事务与任务大堂模块（需 Bearer Token）
 - `GET /api/v1/tasks/calendar?month=2026-12&status=todo&limit=4` — 周一起始月日历数据（含每日预览与 `+N` 溢出数）
 - `GET /api/v1/tasks/day?date=2026-12-05&status=all&member_id=` — 当天全员事务详情与统计
+- `GET /api/v1/tasks/hall?date=` — 任务大堂：仅返回「未指定」成员的待抢任务
 - `POST /api/v1/tasks` — 新增团队共享事务
-- `POST /api/v1/tasks/dispatch` — 派遣事务给指定同团队成员并异步触发微信订阅消息
+- `POST /api/v1/tasks/dispatch` — 发布任务：支持指定成员（异步发送微信订阅消息）或不指定成员（`assignee_id` 为空/0，进入任务大堂）
+- `POST /api/v1/tasks/:id/claim` — 抢任务（原子操作，成功后该任务自动隶属于当前成员）
 - `PATCH /api/v1/tasks/:id/confirm` — 被派遣成员点击「收到」，标记为 `confirmed`
 - `PATCH /api/v1/tasks/:id/status` — 切换完成状态（`todo` / `done`）
 - `PUT /api/v1/tasks/:id` — 编辑事务

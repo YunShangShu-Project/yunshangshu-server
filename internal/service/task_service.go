@@ -23,6 +23,7 @@ type CalendarMiniTaskDTO struct {
 	Title        string `json:"title"`
 	Priority     string `json:"priority"`
 	AssigneeName string `json:"assignee_name"`
+	IsUnassigned bool   `json:"is_unassigned"`
 	IsMine       bool   `json:"is_mine"`
 	IsDispatched bool   `json:"is_dispatched"`
 }
@@ -56,6 +57,7 @@ type TaskDetailDTO struct {
 	AssigneeID     uint64 `json:"assignee_id"`
 	AssigneeName   string `json:"assignee_name"`
 	AssigneeShort  string `json:"assignee_short"`
+	IsUnassigned   bool   `json:"is_unassigned"`
 	IsMine         bool   `json:"is_mine"`
 	IsDispatched   bool   `json:"is_dispatched"`
 	DispatcherName string `json:"dispatcher_name"`
@@ -78,17 +80,23 @@ type DayTasksResponse struct {
 	Items   []TaskDetailDTO `json:"items"`
 }
 
+type HallTasksResponse struct {
+	Total int             `json:"total"`
+	Items []TaskDetailDTO `json:"items"`
+}
+
 type CreateTaskRequest struct {
 	TaskDate string `json:"task_date"`
 	Content  string `json:"content" binding:"required"`
 	Priority string `json:"priority"`
 }
 
+// DispatchTaskRequest 发布任务请求；AssigneeID 为空或 0 表示「未指定」，进入任务大堂供全员抢单。
 type DispatchTaskRequest struct {
-	AssigneeID uint64 `json:"assignee_id" binding:"required"`
-	TaskDate   string `json:"task_date"`
-	Content    string `json:"content" binding:"required"`
-	Priority   string `json:"priority"`
+	AssigneeID *uint64 `json:"assignee_id"`
+	TaskDate   string  `json:"task_date"`
+	Content    string  `json:"content" binding:"required"`
+	Priority   string  `json:"priority"`
 }
 
 type UpdateTaskRequest struct {
@@ -125,6 +133,10 @@ func NewTaskService(
 	}
 }
 
+func assigneeMatches(assigneeID *uint64, target uint64) bool {
+	return assigneeID != nil && *assigneeID == target
+}
+
 // GetCalendar 返回以「周一」为起始日的整月日历网格及每日最多 previewLimit 条事务预览。
 func (s *TaskService) GetCalendar(
 	ctx context.Context,
@@ -159,7 +171,6 @@ func (s *TaskService) GetCalendar(
 		return nil, err
 	}
 
-	// 按日期分组
 	grouped := make(map[string][]model.Task)
 	for i := range tasks {
 		key := tasks[i].TaskDate.Format("2006-01-02")
@@ -177,8 +188,8 @@ func (s *TaskService) GetCalendar(
 			if dayTasks[i].Priority != dayTasks[j].Priority {
 				return dayTasks[i].Priority > dayTasks[j].Priority
 			}
-			iMine := dayTasks[i].AssigneeID == currentUserID
-			jMine := dayTasks[j].AssigneeID == currentUserID
+			iMine := assigneeMatches(dayTasks[i].AssigneeID, currentUserID)
+			jMine := assigneeMatches(dayTasks[j].AssigneeID, currentUserID)
 			if iMine != jMine {
 				return iMine
 			}
@@ -194,9 +205,10 @@ func (s *TaskService) GetCalendar(
 		visible := make([]CalendarMiniTaskDTO, 0, limit)
 		for k := 0; k < limit; k++ {
 			t := dayTasks[k]
-			assigneeName := ""
-			shortPrefix := ""
-			if t.Assignee != nil {
+			isUnassigned := t.AssigneeID == nil
+			assigneeName := "未指定"
+			shortPrefix := "待·"
+			if !isUnassigned && t.Assignee != nil {
 				assigneeName = t.Assignee.Name
 				shortPrefix = t.Assignee.ShortName() + "·"
 			}
@@ -205,7 +217,8 @@ func (s *TaskService) GetCalendar(
 				Title:        shortPrefix + firstLine(t.Content),
 				Priority:     model.PriorityToCode(t.Priority),
 				AssigneeName: assigneeName,
-				IsMine:       t.AssigneeID == currentUserID,
+				IsUnassigned: isUnassigned,
+				IsMine:       assigneeMatches(t.AssigneeID, currentUserID),
 				IsDispatched: t.IsDispatched,
 			})
 		}
@@ -247,7 +260,6 @@ func (s *TaskService) GetDayTasks(
 		return nil, err
 	}
 
-	// 先拉取当天全量用于计算顶部 summary，再做筛选返回
 	allDayTasks, err := s.taskRepo.ListByDate(ctx, teamID, targetDate, "", nil)
 	if err != nil {
 		return nil, err
@@ -267,7 +279,7 @@ func (s *TaskService) GetDayTasks(
 		if (status == model.TaskStatusTodo || status == model.TaskStatusDone) && t.Status != status {
 			continue
 		}
-		if memberID != nil && *memberID > 0 && t.AssigneeID != *memberID {
+		if memberID != nil && *memberID > 0 && !assigneeMatches(t.AssigneeID, *memberID) {
 			continue
 		}
 
@@ -279,6 +291,63 @@ func (s *TaskService) GetDayTasks(
 		Summary: summary,
 		Items:   items,
 	}, nil
+}
+
+// ListHallTasks 获取任务大堂中所有「未指定」成员的待抢任务（可选按日期筛选）。
+func (s *TaskService) ListHallTasks(ctx context.Context, teamID, currentUserID uint64, dateStr string) (*HallTasksResponse, error) {
+	var targetDate *time.Time
+	if strings.TrimSpace(dateStr) != "" {
+		parsed, err := s.parseDateOrToday(dateStr)
+		if err != nil {
+			return nil, err
+		}
+		targetDate = &parsed
+	}
+
+	tasks, err := s.taskRepo.ListUnassigned(ctx, teamID, targetDate)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]TaskDetailDTO, 0, len(tasks))
+	for i := range tasks {
+		items = append(items, s.toTaskDetailDTO(&tasks[i], currentUserID))
+	}
+
+	return &HallTasksResponse{
+		Total: len(items),
+		Items: items,
+	}, nil
+}
+
+// ClaimTask 团队成员抢任务（原子操作：成功后该任务自动隶属于该成员并标记已确认）。
+func (s *TaskService) ClaimTask(ctx context.Context, teamID, userID, taskID uint64) (*TaskDetailDTO, error) {
+	now := time.Now().In(s.loc)
+	claimed, err := s.taskRepo.ClaimTask(ctx, taskID, teamID, userID, now)
+	if err != nil {
+		return nil, err
+	}
+
+	if !claimed {
+		existing, findErr := s.taskRepo.FindByIDAndTeam(ctx, taskID, teamID)
+		if findErr != nil {
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				return nil, ErrNotFound
+			}
+			return nil, findErr
+		}
+		if existing.AssigneeID != nil {
+			return nil, NewAppError(http.StatusConflict, "TASK_ALREADY_CLAIMED", "手慢了一步，该任务已被其他成员领取")
+		}
+		return nil, NewAppError(http.StatusBadRequest, "TASK_NOT_CLAIMABLE", "当前任务状态不可领取")
+	}
+
+	loaded, err := s.taskRepo.FindByIDAndTeam(ctx, taskID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	dto := s.toTaskDetailDTO(loaded, userID)
+	return &dto, nil
 }
 
 // CreateTask 自主新增团队共享事务。
@@ -298,10 +367,11 @@ func (s *TaskService) CreateTask(ctx context.Context, teamID, userID uint64, req
 		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "重要程度仅支持 high / medium / low")
 	}
 
+	assigneeID := userID
 	task := &model.Task{
 		TeamID:        teamID,
 		CreatorID:     userID,
-		AssigneeID:    userID,
+		AssigneeID:    &assigneeID,
 		TaskDate:      taskDate,
 		Content:       content,
 		Priority:      priority,
@@ -322,11 +392,11 @@ func (s *TaskService) CreateTask(ctx context.Context, teamID, userID uint64, req
 	return &dto, nil
 }
 
-// DispatchTask 向同团队指定成员派遣事务，并异步触发微信订阅消息通知。
+// DispatchTask 发布任务：支持指定成员（派遣并发送微信通知）或「未指定」（进入任务大堂供全员抢单）。
 func (s *TaskService) DispatchTask(ctx context.Context, teamID, dispatcherID uint64, req DispatchTaskRequest) (*TaskDetailDTO, error) {
 	content := strings.TrimSpace(req.Content)
 	if content == "" || len([]rune(content)) > 500 {
-		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "派遣事务内容不能为空且不超过 500 字")
+		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "任务内容不能为空且不超过 500 字")
 	}
 
 	taskDate, err := s.parseDateOrToday(req.TaskDate)
@@ -339,26 +409,36 @@ func (s *TaskService) DispatchTask(ctx context.Context, teamID, dispatcherID uin
 		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "重要程度仅支持 high / medium / low")
 	}
 
-	assignee, err := s.userRepo.FindByIDAndTeam(ctx, req.AssigneeID, teamID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, NewAppError(http.StatusNotFound, "ASSIGNEE_NOT_FOUND", "所选接收成员不存在或不属于当前团队")
+	var assignee *model.User
+	var assigneeIDPtr *uint64
+	confirmStatus := model.ConfirmStatusNone
+
+	if req.AssigneeID != nil && *req.AssigneeID > 0 {
+		found, err := s.userRepo.FindByIDAndTeam(ctx, *req.AssigneeID, teamID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, NewAppError(http.StatusNotFound, "ASSIGNEE_NOT_FOUND", "所选接收成员不存在或不属于当前团队")
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	if assignee.Status != model.UserStatusActive {
-		return nil, NewAppError(http.StatusBadRequest, "ASSIGNEE_DISABLED", "所选接收成员已被停用")
+		if found.Status != model.UserStatusActive {
+			return nil, NewAppError(http.StatusBadRequest, "ASSIGNEE_DISABLED", "所选接收成员已被停用")
+		}
+		assignee = found
+		idVal := found.ID
+		assigneeIDPtr = &idVal
+		confirmStatus = model.ConfirmStatusPending
 	}
 
 	task := &model.Task{
 		TeamID:        teamID,
 		CreatorID:     dispatcherID,
-		AssigneeID:    assignee.ID,
+		AssigneeID:    assigneeIDPtr,
 		TaskDate:      taskDate,
 		Content:       content,
 		Priority:      priority,
 		IsDispatched:  true,
-		ConfirmStatus: model.ConfirmStatusPending,
+		ConfirmStatus: confirmStatus,
 		Status:        model.TaskStatusTodo,
 	}
 
@@ -371,8 +451,8 @@ func (s *TaskService) DispatchTask(ctx context.Context, teamID, dispatcherID uin
 		return nil, err
 	}
 
-	// 异步下发微信订阅通知，不阻塞事务创建响应
-	if s.wxClient != nil && assignee.WxOpenID != nil && *assignee.WxOpenID != "" {
+	// 若指定了具体接收成员，异步下发微信订阅通知
+	if assignee != nil && s.wxClient != nil && assignee.WxOpenID != nil && *assignee.WxOpenID != "" {
 		dispatcherName := "团队成员"
 		if loaded.Creator != nil && loaded.Creator.Name != "" {
 			dispatcherName = loaded.Creator.Name
@@ -408,10 +488,10 @@ func (s *TaskService) ConfirmTask(ctx context.Context, teamID, userID, taskID ui
 		return nil, err
 	}
 
-	if !task.IsDispatched {
-		return nil, NewAppError(http.StatusBadRequest, "NOT_DISPATCHED", "仅派遣事务需要确认收到")
+	if !task.IsDispatched || task.AssigneeID == nil {
+		return nil, NewAppError(http.StatusBadRequest, "NOT_DISPATCHED", "仅定向派遣事务需要确认收到")
 	}
-	if task.AssigneeID != userID {
+	if !assigneeMatches(task.AssigneeID, userID) {
 		return nil, NewAppError(http.StatusForbidden, "FORBIDDEN", "仅被派遣成员本人可点击收到")
 	}
 
@@ -442,7 +522,7 @@ func (s *TaskService) UpdateTaskStatus(ctx context.Context, teamID, userID, task
 		return nil, err
 	}
 
-	if task.CreatorID != userID && task.AssigneeID != userID {
+	if task.CreatorID != userID && !assigneeMatches(task.AssigneeID, userID) {
 		return nil, NewAppError(http.StatusForbidden, "FORBIDDEN", "仅创建人或执行人可修改完成状态")
 	}
 
@@ -477,7 +557,7 @@ func (s *TaskService) UpdateTask(ctx context.Context, teamID, userID, taskID uin
 		return nil, err
 	}
 
-	if task.CreatorID != userID && task.AssigneeID != userID {
+	if task.CreatorID != userID && !assigneeMatches(task.AssigneeID, userID) {
 		return nil, ErrForbidden
 	}
 
@@ -515,7 +595,7 @@ func (s *TaskService) DeleteTask(ctx context.Context, teamID, userID, taskID uin
 		}
 		return err
 	}
-	if task.CreatorID != userID && task.AssigneeID != userID {
+	if task.CreatorID != userID && !assigneeMatches(task.AssigneeID, userID) {
 		return ErrForbidden
 	}
 	return s.taskRepo.Delete(ctx, taskID, teamID)
@@ -539,11 +619,17 @@ func (s *TaskService) toTaskDetailDTO(t *model.Task, currentUserID uint64) TaskD
 	if t.Creator != nil {
 		creatorName = t.Creator.Name
 	}
-	assigneeName := ""
-	assigneeShort := ""
-	if t.Assignee != nil {
-		assigneeName = t.Assignee.Name
-		assigneeShort = t.Assignee.ShortName()
+
+	isUnassigned := t.AssigneeID == nil
+	var assigneeID uint64
+	assigneeName := "未指定"
+	assigneeShort := "待"
+	if !isUnassigned {
+		assigneeID = *t.AssigneeID
+		if t.Assignee != nil {
+			assigneeName = t.Assignee.Name
+			assigneeShort = t.Assignee.ShortName()
+		}
 	}
 
 	confirmedAt := ""
@@ -568,10 +654,11 @@ func (s *TaskService) toTaskDetailDTO(t *model.Task, currentUserID uint64) TaskD
 		PriorityLabel:  model.PriorityToLabel(t.Priority),
 		CreatorID:      t.CreatorID,
 		CreatorName:    creatorName,
-		AssigneeID:     t.AssigneeID,
+		AssigneeID:     assigneeID,
 		AssigneeName:   assigneeName,
 		AssigneeShort:  assigneeShort,
-		IsMine:         t.AssigneeID == currentUserID,
+		IsUnassigned:   isUnassigned,
+		IsMine:         assigneeMatches(t.AssigneeID, currentUserID),
 		IsDispatched:   t.IsDispatched,
 		DispatcherName: dispatcherName,
 		ConfirmStatus:  t.ConfirmStatus,
@@ -582,9 +669,7 @@ func (s *TaskService) toTaskDetailDTO(t *model.Task, currentUserID uint64) TaskD
 	}
 }
 
-// mondayCalendarRange 计算覆盖整月且以周一为每周第一天、周日为每周最后一天的完整网格起止日期。
 func mondayCalendarRange(firstOfMonth time.Time) (time.Time, time.Time) {
-	// Go 中 Sunday=0, Monday=1 ... Saturday=6 -> 转换为 Monday=0 ... Sunday=6
 	startOffset := (int(firstOfMonth.Weekday()) + 6) % 7
 	gridStart := firstOfMonth.AddDate(0, 0, -startOffset)
 

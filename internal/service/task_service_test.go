@@ -3,7 +3,34 @@ package service
 import (
 	"testing"
 	"time"
+
+	"yunshanghua/internal/model"
 )
+
+func TestUnassignedTaskDTO(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	svc := NewTaskService(nil, nil, nil, loc)
+	task := &model.Task{
+		ID:           10,
+		CreatorID:    1,
+		AssigneeID:   nil,
+		TaskDate:     time.Date(2026, 12, 5, 0, 0, 0, 0, loc),
+		Content:      "公共待抢任务",
+		Priority:     model.TaskPriorityHigh,
+		IsDispatched: true,
+		Status:       model.TaskStatusTodo,
+		CreatedAt:    time.Date(2026, 12, 5, 10, 0, 0, 0, loc),
+		Creator:      &model.User{ID: 1, Name: "林晓"},
+	}
+
+	dto := svc.toTaskDetailDTO(task, 2)
+	if !dto.IsUnassigned {
+		t.Fatalf("expected IsUnassigned=true")
+	}
+	if dto.AssigneeID != 0 || dto.AssigneeName != "未指定" || dto.IsMine {
+		t.Fatalf("unexpected unassigned dto: %+v", dto)
+	}
+}
 
 func TestMondayCalendarRange(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)

@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     id BIGSERIAL PRIMARY KEY,
     team_id BIGINT NOT NULL REFERENCES teams(id),
     creator_id BIGINT NOT NULL REFERENCES users(id),
-    assignee_id BIGINT NOT NULL REFERENCES users(id),
+    assignee_id BIGINT REFERENCES users(id),
     task_date DATE NOT NULL,
     content TEXT NOT NULL,
     priority SMALLINT NOT NULL DEFAULT 2,

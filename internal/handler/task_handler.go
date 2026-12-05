@@ -65,6 +65,40 @@ func (h *TaskHandler) GetDayTasks(c *gin.Context) {
 	OK(c, resp)
 }
 
+func (h *TaskHandler) ListHall(c *gin.Context) {
+	date := c.Query("date")
+	resp, err := h.taskSvc.ListHallTasks(
+		c.Request.Context(),
+		middleware.CurrentTeamID(c),
+		middleware.CurrentUserID(c),
+		date,
+	)
+	if err != nil {
+		HandleError(c, err)
+		return
+	}
+	OK(c, resp)
+}
+
+func (h *TaskHandler) Claim(c *gin.Context) {
+	taskID, ok := parseUintParam(c, "id")
+	if !ok {
+		return
+	}
+
+	resp, err := h.taskSvc.ClaimTask(
+		c.Request.Context(),
+		middleware.CurrentTeamID(c),
+		middleware.CurrentUserID(c),
+		taskID,
+	)
+	if err != nil {
+		HandleError(c, err)
+		return
+	}
+	OK(c, resp)
+}
+
 func (h *TaskHandler) Create(c *gin.Context) {
 	var req service.CreateTaskRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -88,7 +122,7 @@ func (h *TaskHandler) Create(c *gin.Context) {
 func (h *TaskHandler) Dispatch(c *gin.Context) {
 	var req service.DispatchTaskRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		BadRequest(c, "请选择派遣成员并填写事务内容")
+		BadRequest(c, "请填写任务内容")
 		return
 	}
 

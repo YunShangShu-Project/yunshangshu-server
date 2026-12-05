@@ -49,11 +49,17 @@ func NewPostgres(cfg config.PostgresConfig, isDebug bool) (*gorm.DB, error) {
 
 // AutoMigrate 自动同步核心业务表结构与索引。
 func AutoMigrate(db *gorm.DB) error {
-	return db.AutoMigrate(
+	if err := db.AutoMigrate(
 		&model.Admin{},
 		&model.Team{},
 		&model.User{},
 		&model.Task{},
 		&model.Expense{},
-	)
+	); err != nil {
+		return err
+	}
+
+	// 兼容旧库：允许 tasks.assignee_id 为空以支持任务大堂“未指定”任务
+	_ = db.Exec("ALTER TABLE tasks ALTER COLUMN assignee_id DROP NOT NULL").Error
+	return nil
 }

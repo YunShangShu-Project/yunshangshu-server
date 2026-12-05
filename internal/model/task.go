@@ -19,12 +19,12 @@ const (
 	ConfirmStatusConfirmed = "confirmed"
 )
 
-// Task 团队事务表（涵盖自主新增与派遣事务）
+// Task 团队事务表（涵盖自主新增、定向派遣与任务大堂未指定待抢任务）
 type Task struct {
 	ID            uint64         `gorm:"primaryKey;autoIncrement" json:"id"`
 	TeamID        uint64         `gorm:"not null;index:idx_tasks_team_date_status,priority:1" json:"team_id"`
 	CreatorID     uint64         `gorm:"not null;index" json:"creator_id"`
-	AssigneeID    uint64         `gorm:"not null;index:idx_tasks_assignee_confirm,priority:1" json:"assignee_id"`
+	AssigneeID    *uint64        `gorm:"index:idx_tasks_assignee_confirm,priority:1" json:"assignee_id"`
 	TaskDate      time.Time      `gorm:"type:date;not null;index:idx_tasks_team_date_status,priority:2" json:"task_date"`
 	Content       string         `gorm:"type:text;not null" json:"content"`
 	Priority      int16          `gorm:"type:smallint;not null;default:2" json:"priority"`
