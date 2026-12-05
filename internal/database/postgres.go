@@ -55,6 +55,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.User{},
 		&model.Task{},
 		&model.Expense{},
+		&model.InventoryItem{},
 	); err != nil {
 		return err
 	}

@@ -55,6 +55,13 @@
 - `DELETE /api/v1/expenses/:id` — 删除消费记录
 - `POST /api/v1/upload/image` — 上传凭证图片（字段名 `file`，仅允许 JPG/PNG/WebP）
 
+### 5. 团队库存管理（需 Bearer Token）
+- `GET /api/v1/inventory?category=&keyword=` — 库存列表（支持按分类与关键词搜索）
+- `POST /api/v1/inventory` — 新增任意库存记录（食材、物品、耗材等）
+- `PUT /api/v1/inventory/:id` — 编辑名称、分类、数量、单位与备注
+- `PATCH /api/v1/inventory/:id/quantity` — 快捷更新库存数量（支持直接设值 `quantity` 或步进 `delta`）
+- `DELETE /api/v1/inventory/:id` — 删除库存记录
+
 ### 5. 超级管理员接口（小程序登录页顶部 Logo 连点 5 次进入，Bearer Admin JWT 鉴权）
 - `POST /api/v1/admin/login` — 超级管理员账号密码登录
 - `GET /api/v1/admin/me` — 校验当前管理员登录态

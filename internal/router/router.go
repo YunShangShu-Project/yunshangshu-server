@@ -13,13 +13,14 @@ import (
 )
 
 type Handlers struct {
-	Health  *handler.HealthHandler
-	Auth    *handler.AuthHandler
-	Team    *handler.TeamHandler
-	Task    *handler.TaskHandler
-	Expense *handler.ExpenseHandler
-	Upload  *handler.UploadHandler
-	Admin   *handler.AdminHandler
+	Health    *handler.HealthHandler
+	Auth      *handler.AuthHandler
+	Team      *handler.TeamHandler
+	Task      *handler.TaskHandler
+	Expense   *handler.ExpenseHandler
+	Inventory *handler.InventoryHandler
+	Upload    *handler.UploadHandler
+	Admin     *handler.AdminHandler
 }
 
 func Setup(
@@ -75,6 +76,16 @@ func Setup(
 				expenses.POST("", h.Expense.Create)
 				expenses.PUT("/:id", h.Expense.Update)
 				expenses.DELETE("/:id", h.Expense.Delete)
+			}
+
+			// 团队库存模块
+			inventory := authed.Group("/inventory")
+			{
+				inventory.GET("", h.Inventory.List)
+				inventory.POST("", h.Inventory.Create)
+				inventory.PUT("/:id", h.Inventory.Update)
+				inventory.PATCH("/:id/quantity", h.Inventory.UpdateQuantity)
+				inventory.DELETE("/:id", h.Inventory.Delete)
 			}
 
 			// 凭证上传模块

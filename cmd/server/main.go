@@ -44,6 +44,7 @@ func main() {
 	userRepo := repository.NewUserRepository(db)
 	taskRepo := repository.NewTaskRepository(db)
 	expenseRepo := repository.NewExpenseRepository(db)
+	inventoryRepo := repository.NewInventoryRepository(db)
 
 	jwtManager := jwt.NewManager(cfg.JWT.Secret, cfg.JWT.TTL, cfg.Admin.JWTSecret, cfg.Admin.JWTTTL)
 	wxClient := service.NewWeChatClient(cfg.WeChat)
@@ -53,15 +54,17 @@ func main() {
 	teamSvc := service.NewTeamService(teamRepo, userRepo)
 	taskSvc := service.NewTaskService(taskRepo, userRepo, wxClient, cfg.Server.Location)
 	expenseSvc := service.NewExpenseService(expenseRepo, userRepo, cfg.Server.Location)
+	inventorySvc := service.NewInventoryService(inventoryRepo, cfg.Server.Location)
 
 	engine := router.Setup(cfg, jwtManager, userRepo, adminRepo, router.Handlers{
-		Health:  handler.NewHealthHandler(db),
-		Auth:    handler.NewAuthHandler(authSvc),
-		Team:    handler.NewTeamHandler(teamSvc),
-		Task:    handler.NewTaskHandler(taskSvc),
-		Expense: handler.NewExpenseHandler(expenseSvc),
-		Upload:  handler.NewUploadHandler(cfg.Upload),
-		Admin:   handler.NewAdminHandler(adminAuthSvc, teamSvc),
+		Health:    handler.NewHealthHandler(db),
+		Auth:      handler.NewAuthHandler(authSvc),
+		Team:      handler.NewTeamHandler(teamSvc),
+		Task:      handler.NewTaskHandler(taskSvc),
+		Expense:   handler.NewExpenseHandler(expenseSvc),
+		Inventory: handler.NewInventoryHandler(inventorySvc),
+		Upload:    handler.NewUploadHandler(cfg.Upload),
+		Admin:     handler.NewAdminHandler(adminAuthSvc, teamSvc),
 	})
 
 	srv := &http.Server{
