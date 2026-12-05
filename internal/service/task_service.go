@@ -81,8 +81,12 @@ type DayTasksResponse struct {
 }
 
 type HallTasksResponse struct {
-	Total int             `json:"total"`
-	Items []TaskDetailDTO `json:"items"`
+	Scope           string          `json:"scope"`
+	Total           int             `json:"total"`
+	AllCount        int             `json:"all_count"`
+	UnassignedCount int             `json:"unassigned_count"`
+	MineCount       int             `json:"mine_count"`
+	Items           []TaskDetailDTO `json:"items"`
 }
 
 type CreateTaskRequest struct {
@@ -293,8 +297,19 @@ func (s *TaskService) GetDayTasks(
 	}, nil
 }
 
-// ListHallTasks 获取任务大堂中所有「未指定」成员的待抢任务（可选按日期筛选）。
-func (s *TaskService) ListHallTasks(ctx context.Context, teamID, currentUserID uint64, dateStr string) (*HallTasksResponse, error) {
+// ListHallTasks 获取任务大堂列表：
+// - scope=all（默认）：全部未完成任务，且「未指定」任务严格排在最前面
+// - scope=unassigned：仅「未指定」待抢任务
+// - scope=mine：仅当前成员自己的任务（待确认排在前）
+func (s *TaskService) ListHallTasks(ctx context.Context, teamID, currentUserID uint64, scope, dateStr string) (*HallTasksResponse, error) {
+	normalizedScope := strings.TrimSpace(scope)
+	if normalizedScope == "" {
+		normalizedScope = "all"
+	}
+	if normalizedScope != "all" && normalizedScope != "unassigned" && normalizedScope != "mine" {
+		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "scope 参数仅支持 all、unassigned 或 mine")
+	}
+
 	var targetDate *time.Time
 	if strings.TrimSpace(dateStr) != "" {
 		parsed, err := s.parseDateOrToday(dateStr)
@@ -304,20 +319,84 @@ func (s *TaskService) ListHallTasks(ctx context.Context, teamID, currentUserID u
 		targetDate = &parsed
 	}
 
-	tasks, err := s.taskRepo.ListUnassigned(ctx, teamID, targetDate)
+	allTasks, err := s.taskRepo.ListHallTasks(ctx, teamID, targetDate)
 	if err != nil {
 		return nil, err
 	}
 
-	items := make([]TaskDetailDTO, 0, len(tasks))
-	for i := range tasks {
-		items = append(items, s.toTaskDetailDTO(&tasks[i], currentUserID))
+	allCount := len(allTasks)
+	unassignedCount := 0
+	mineCount := 0
+	filtered := make([]model.Task, 0, len(allTasks))
+
+	for i := range allTasks {
+		t := allTasks[i]
+		isUnassigned := t.AssigneeID == nil
+		isMine := assigneeMatches(t.AssigneeID, currentUserID)
+
+		if isUnassigned {
+			unassignedCount++
+		}
+		if isMine {
+			mineCount++
+		}
+
+		switch normalizedScope {
+		case "unassigned":
+			if !isUnassigned {
+				continue
+			}
+		case "mine":
+			if !isMine {
+				continue
+			}
+		}
+		filtered = append(filtered, t)
+	}
+
+	sortHallTasks(filtered, normalizedScope, currentUserID)
+
+	items := make([]TaskDetailDTO, 0, len(filtered))
+	for i := range filtered {
+		items = append(items, s.toTaskDetailDTO(&filtered[i], currentUserID))
 	}
 
 	return &HallTasksResponse{
-		Total: len(items),
-		Items: items,
+		Scope:           normalizedScope,
+		Total:           len(items),
+		AllCount:        allCount,
+		UnassignedCount: unassignedCount,
+		MineCount:       mineCount,
+		Items:           items,
 	}, nil
+}
+
+func sortHallTasks(tasks []model.Task, scope string, currentUserID uint64) {
+	sort.SliceStable(tasks, func(i, j int) bool {
+		// 「全部」视图下，未指定任务始终排在最前面
+		iUnassigned := tasks[i].AssigneeID == nil
+		jUnassigned := tasks[j].AssigneeID == nil
+		if iUnassigned != jUnassigned {
+			return iUnassigned
+		}
+
+		// 「我的任务」视图下，待我确认的派遣任务优先靠前
+		if scope == "mine" {
+			iPending := tasks[i].IsDispatched && assigneeMatches(tasks[i].AssigneeID, currentUserID) && tasks[i].ConfirmStatus == model.ConfirmStatusPending
+			jPending := tasks[j].IsDispatched && assigneeMatches(tasks[j].AssigneeID, currentUserID) && tasks[j].ConfirmStatus == model.ConfirmStatusPending
+			if iPending != jPending {
+				return iPending
+			}
+		}
+
+		if !tasks[i].TaskDate.Equal(tasks[j].TaskDate) {
+			return tasks[i].TaskDate.Before(tasks[j].TaskDate)
+		}
+		if tasks[i].Priority != tasks[j].Priority {
+			return tasks[i].Priority > tasks[j].Priority
+		}
+		return tasks[i].CreatedAt.After(tasks[j].CreatedAt)
+	})
 }
 
 // ClaimTask 团队成员抢任务（原子操作：成功后该任务自动隶属于该成员并标记已确认）。

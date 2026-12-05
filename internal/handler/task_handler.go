@@ -66,11 +66,13 @@ func (h *TaskHandler) GetDayTasks(c *gin.Context) {
 }
 
 func (h *TaskHandler) ListHall(c *gin.Context) {
+	scope := c.Query("scope")
 	date := c.Query("date")
 	resp, err := h.taskSvc.ListHallTasks(
 		c.Request.Context(),
 		middleware.CurrentTeamID(c),
 		middleware.CurrentUserID(c),
+		scope,
 		date,
 	)
 	if err != nil {

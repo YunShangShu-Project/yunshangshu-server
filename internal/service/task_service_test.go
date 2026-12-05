@@ -32,6 +32,25 @@ func TestUnassignedTaskDTO(t *testing.T) {
 	}
 }
 
+func TestSortHallTasksUnassignedFirst(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	uid := uint64(2)
+	d1 := time.Date(2026, 12, 5, 0, 0, 0, 0, loc)
+	d2 := time.Date(2026, 12, 6, 0, 0, 0, 0, loc)
+
+	tasks := []model.Task{
+		{ID: 1, AssigneeID: &uid, TaskDate: d1, Priority: model.TaskPriorityHigh, CreatedAt: d1},
+		{ID: 2, AssigneeID: nil, TaskDate: d2, Priority: model.TaskPriorityLow, CreatedAt: d2},
+		{ID: 3, AssigneeID: nil, TaskDate: d1, Priority: model.TaskPriorityHigh, CreatedAt: d1},
+	}
+
+	sortHallTasks(tasks, "all", uid)
+
+	if tasks[0].ID != 3 || tasks[1].ID != 2 || tasks[2].ID != 1 {
+		t.Fatalf("expected order [3, 2, 1], got [%d, %d, %d]", tasks[0].ID, tasks[1].ID, tasks[2].ID)
+	}
+}
+
 func TestMondayCalendarRange(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 
