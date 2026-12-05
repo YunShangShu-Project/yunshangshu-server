@@ -1,0 +1,8 @@
+.env
+.idea/
+.vscode/
+uploads/
+bin/
+*.exe
+*.log
+coverage.out

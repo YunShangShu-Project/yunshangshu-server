@@ -1,0 +1,11 @@
+.git
+.github
+.idea
+.vscode
+.env
+uploads
+*.log
+*.exe
+tmp/
+README.md
+docker-compose.yml

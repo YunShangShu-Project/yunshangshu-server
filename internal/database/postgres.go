@@ -1,0 +1,59 @@
+package database
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
+	"yunshanghua/internal/config"
+	"yunshanghua/internal/model"
+)
+
+func NewPostgres(cfg config.PostgresConfig, isDebug bool) (*gorm.DB, error) {
+	logLevel := logger.Warn
+	if isDebug {
+		logLevel = logger.Info
+	}
+
+	db, err := gorm.Open(postgres.Open(cfg.DSN()), &gorm.Config{
+		Logger: logger.Default.LogMode(logLevel),
+		NowFunc: func() time.Time {
+			return time.Now()
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("connect postgres: %w", err)
+	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, fmt.Errorf("unwrap sql.DB: %w", err)
+	}
+
+	sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
+	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
+	sqlDB.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		return nil, fmt.Errorf("ping postgres: %w", err)
+	}
+
+	return db, nil
+}
+
+// AutoMigrate 自动同步核心业务表结构与索引。
+func AutoMigrate(db *gorm.DB) error {
+	return db.AutoMigrate(
+		&model.Admin{},
+		&model.Team{},
+		&model.User{},
+		&model.Task{},
+		&model.Expense{},
+	)
+}
