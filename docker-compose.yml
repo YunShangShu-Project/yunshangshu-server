@@ -1,12 +1,12 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: yunshanghua-postgres
+    container_name: yunshangshu-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${DB_USER:-yunshanghua}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-yunshanghua123}
-      POSTGRES_DB: ${DB_NAME:-yunshanghua}
+      POSTGRES_USER: ${DB_USER:-yunshangshu}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-yunshangshu123}
+      POSTGRES_DB: ${DB_NAME:-yunshangshu}
       TZ: Asia/Shanghai
     ports:
       - "${DB_EXPOSE_PORT:-5432}:5432"
@@ -14,21 +14,21 @@ services:
       - pg_data:/var/lib/postgresql/data
       - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-yunshanghua} -d ${DB_NAME:-yunshanghua}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-yunshangshu} -d ${DB_NAME:-yunshangshu}"]
       interval: 10s
       timeout: 5s
       retries: 5
     networks:
-      - yunshanghua-net
+      - yunshangshu-net
 
   api:
     # 生产环境可直接拉取 Docker Hub 镜像（配置 .env 中的 DOCKERHUB_USERNAME 与 IMAGE_TAG）
     # 本地开发可执行: docker compose up -d --build
-    image: ${DOCKERHUB_USERNAME:-yourname}/${DOCKERHUB_IMAGE_NAME:-yunshanghua-api}:${IMAGE_TAG:-latest}
+    image: ${DOCKERHUB_USERNAME:-yourname}/${DOCKERHUB_IMAGE_NAME:-yunshangshu-server}:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: yunshanghua-api
+    container_name: yunshangshu-server
     restart: unless-stopped
     depends_on:
       postgres:
@@ -39,9 +39,9 @@ services:
       APP_PORT: 8080
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: ${DB_USER:-yunshanghua}
-      DB_PASSWORD: ${DB_PASSWORD:-yunshanghua123}
-      DB_NAME: ${DB_NAME:-yunshanghua}
+      DB_USER: ${DB_USER:-yunshangshu}
+      DB_PASSWORD: ${DB_PASSWORD:-yunshangshu123}
+      DB_NAME: ${DB_NAME:-yunshangshu}
       DB_SSLMODE: disable
       JWT_SECRET: ${JWT_SECRET:-please-change-jwt-secret}
       JWT_TTL_HOURS: ${JWT_TTL_HOURS:-168}
@@ -59,12 +59,12 @@ services:
     volumes:
       - uploads_data:/app/uploads
     networks:
-      - yunshanghua-net
+      - yunshangshu-net
 
 volumes:
   pg_data:
   uploads_data:
 
 networks:
-  yunshanghua-net:
+  yunshangshu-net:
     driver: bridge

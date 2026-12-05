@@ -14,7 +14,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN go build -trimpath -ldflags="-s -w" -o /out/yunshanghua-api ./cmd/server && \
+RUN go build -trimpath -ldflags="-s -w" -o /out/yunshangshu-api ./cmd/server && \
     go build -trimpath -ldflags="-s -w" -o /out/create-admin ./cmd/create-admin
 
 FROM alpine:3.21
@@ -31,7 +31,7 @@ ENV TZ=Asia/Shanghai \
     APP_PORT=8080 \
     UPLOAD_DIR=/app/uploads
 
-COPY --from=builder /out/yunshanghua-api /app/yunshanghua-api
+COPY --from=builder /out/yunshangshu-api /app/yunshangshu-api
 COPY --from=builder /out/create-admin /app/create-admin
 
 USER appuser
@@ -41,4 +41,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1
 
-ENTRYPOINT ["/app/yunshanghua-api"]
+ENTRYPOINT ["/app/yunshangshu-api"]
