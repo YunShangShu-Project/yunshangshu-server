@@ -38,7 +38,7 @@
 ### 3. 工作事务与任务大堂模块（需 Bearer Token）
 - `GET /api/v1/tasks/calendar?month=2026-12&status=todo&limit=4` — 周一起始月日历数据（含每日预览与 `+N` 溢出数）
 - `GET /api/v1/tasks/day?date=2026-12-05&status=all&member_id=` — 当天全员事务详情与统计
-- `GET /api/v1/tasks/hall?scope=all&date=` — 任务大堂：支持 `all`（全部任务，未指定排最前）、`unassigned`（仅未指定）、`mine`（仅当前成员自己的任务）
+- `GET /api/v1/tasks/hall?scope=todo&date=` — 任务大堂：支持 `todo`（未完成，未指定排最前）、`unassigned`（仅未指定）、`done`（已完成）、`mine`（仅当前成员自己的未完成任务）
 - `POST /api/v1/tasks` — 新增团队共享事务
 - `POST /api/v1/tasks/dispatch` — 发布任务：支持指定成员（异步发送微信订阅消息）或不指定成员（`assignee_id` 为空/0，进入任务大堂）
 - `POST /api/v1/tasks/:id/claim` — 抢任务（原子操作，成功后该任务自动隶属于当前成员）

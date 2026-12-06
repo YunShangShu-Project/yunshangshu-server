@@ -83,8 +83,9 @@ type DayTasksResponse struct {
 type HallTasksResponse struct {
 	Scope           string          `json:"scope"`
 	Total           int             `json:"total"`
-	AllCount        int             `json:"all_count"`
+	TodoCount       int             `json:"todo_count"`
 	UnassignedCount int             `json:"unassigned_count"`
+	DoneCount       int             `json:"done_count"`
 	MineCount       int             `json:"mine_count"`
 	Items           []TaskDetailDTO `json:"items"`
 }
@@ -298,16 +299,17 @@ func (s *TaskService) GetDayTasks(
 }
 
 // ListHallTasks 获取任务大堂列表：
-// - scope=all（默认）：全部未完成任务，且「未指定」任务严格排在最前面
-// - scope=unassigned：仅「未指定」待抢任务
-// - scope=mine：仅当前成员自己的任务（待确认排在前）
+// - scope=todo（默认，兼容空值与 all）：全部未完成任务，且「未指定」任务严格排在最前面
+// - scope=unassigned：仅「未指定」待抢任务（未完成）
+// - scope=done：全部已完成任务（按完成时间倒序）
+// - scope=mine：仅当前成员自己的未完成任务（待确认排在前）
 func (s *TaskService) ListHallTasks(ctx context.Context, teamID, currentUserID uint64, scope, dateStr string) (*HallTasksResponse, error) {
 	normalizedScope := strings.TrimSpace(scope)
-	if normalizedScope == "" {
-		normalizedScope = "all"
+	if normalizedScope == "" || normalizedScope == "all" {
+		normalizedScope = "todo"
 	}
-	if normalizedScope != "all" && normalizedScope != "unassigned" && normalizedScope != "mine" {
-		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "scope 参数仅支持 all、unassigned 或 mine")
+	if normalizedScope != "todo" && normalizedScope != "unassigned" && normalizedScope != "done" && normalizedScope != "mine" {
+		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "scope 参数仅支持 todo、unassigned、done 或 mine")
 	}
 
 	var targetDate *time.Time
@@ -324,16 +326,27 @@ func (s *TaskService) ListHallTasks(ctx context.Context, teamID, currentUserID u
 		return nil, err
 	}
 
-	allCount := len(allTasks)
+	todoCount := 0
 	unassignedCount := 0
+	doneCount := 0
 	mineCount := 0
 	filtered := make([]model.Task, 0, len(allTasks))
 
 	for i := range allTasks {
 		t := allTasks[i]
+		isDone := t.Status == model.TaskStatusDone
 		isUnassigned := t.AssigneeID == nil
 		isMine := assigneeMatches(t.AssigneeID, currentUserID)
 
+		if isDone {
+			doneCount++
+			if normalizedScope == "done" {
+				filtered = append(filtered, t)
+			}
+			continue
+		}
+
+		todoCount++
 		if isUnassigned {
 			unassignedCount++
 		}
@@ -342,16 +355,17 @@ func (s *TaskService) ListHallTasks(ctx context.Context, teamID, currentUserID u
 		}
 
 		switch normalizedScope {
+		case "todo":
+			filtered = append(filtered, t)
 		case "unassigned":
-			if !isUnassigned {
-				continue
+			if isUnassigned {
+				filtered = append(filtered, t)
 			}
 		case "mine":
-			if !isMine {
-				continue
+			if isMine {
+				filtered = append(filtered, t)
 			}
 		}
-		filtered = append(filtered, t)
 	}
 
 	sortHallTasks(filtered, normalizedScope, currentUserID)
@@ -364,16 +378,35 @@ func (s *TaskService) ListHallTasks(ctx context.Context, teamID, currentUserID u
 	return &HallTasksResponse{
 		Scope:           normalizedScope,
 		Total:           len(items),
-		AllCount:        allCount,
+		TodoCount:       todoCount,
 		UnassignedCount: unassignedCount,
+		DoneCount:       doneCount,
 		MineCount:       mineCount,
 		Items:           items,
 	}, nil
 }
 
 func sortHallTasks(tasks []model.Task, scope string, currentUserID uint64) {
+	if scope == "done" {
+		sort.SliceStable(tasks, func(i, j int) bool {
+			ti := tasks[i].UpdatedAt
+			if tasks[i].CompletedAt != nil {
+				ti = *tasks[i].CompletedAt
+			}
+			tj := tasks[j].UpdatedAt
+			if tasks[j].CompletedAt != nil {
+				tj = *tasks[j].CompletedAt
+			}
+			if !ti.Equal(tj) {
+				return ti.After(tj)
+			}
+			return tasks[i].TaskDate.After(tasks[j].TaskDate)
+		})
+		return
+	}
+
 	sort.SliceStable(tasks, func(i, j int) bool {
-		// 「全部」视图下，未指定任务始终排在最前面
+		// 「未完成」视图下，未指定任务始终排在最前面
 		iUnassigned := tasks[i].AssigneeID == nil
 		jUnassigned := tasks[j].AssigneeID == nil
 		if iUnassigned != jUnassigned {

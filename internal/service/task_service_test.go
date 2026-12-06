@@ -44,7 +44,7 @@ func TestSortHallTasksUnassignedFirst(t *testing.T) {
 		{ID: 3, AssigneeID: nil, TaskDate: d1, Priority: model.TaskPriorityHigh, CreatedAt: d1},
 	}
 
-	sortHallTasks(tasks, "all", uid)
+	sortHallTasks(tasks, "todo", uid)
 
 	if tasks[0].ID != 3 || tasks[1].ID != 2 || tasks[2].ID != 1 {
 		t.Fatalf("expected order [3, 2, 1], got [%d, %d, %d]", tasks[0].ID, tasks[1].ID, tasks[2].ID)

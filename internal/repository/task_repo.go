@@ -85,13 +85,13 @@ func (r *taskRepo) ListByDate(ctx context.Context, teamID uint64, date time.Time
 	return tasks, err
 }
 
-// ListHallTasks 查询任务大堂未完成任务，并保证「未指定（assignee_id IS NULL）」任务严格排在最前面。
+// ListHallTasks 查询任务大堂所属团队的任务（包含未完成与已完成），并保证未指定任务优先靠前。
 func (r *taskRepo) ListHallTasks(ctx context.Context, teamID uint64, date *time.Time) ([]model.Task, error) {
 	var tasks []model.Task
 	q := r.db.WithContext(ctx).
 		Preload("Creator").
 		Preload("Assignee").
-		Where("team_id = ? AND status = ?", teamID, model.TaskStatusTodo)
+		Where("team_id = ?", teamID)
 	if date != nil {
 		q = q.Where("task_date = ?", date.Format("2006-01-02"))
 	}
