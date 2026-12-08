@@ -26,6 +26,7 @@ type CalendarMiniTaskDTO struct {
 	IsUnassigned bool   `json:"is_unassigned"`
 	IsMine       bool   `json:"is_mine"`
 	IsDispatched bool   `json:"is_dispatched"`
+	IsOverdue    bool   `json:"is_overdue"`
 }
 
 type CalendarDayDTO struct {
@@ -49,6 +50,9 @@ type CalendarResponse struct {
 type TaskDetailDTO struct {
 	ID             uint64 `json:"id"`
 	TaskDate       string `json:"task_date"`
+	EndDate        string `json:"end_date"`
+	DateRangeLabel string `json:"date_range_label"`
+	IsOverdue      bool   `json:"is_overdue"`
 	Content        string `json:"content"`
 	Priority       string `json:"priority"`
 	PriorityLabel  string `json:"priority_label"`
@@ -92,20 +96,23 @@ type HallTasksResponse struct {
 
 type CreateTaskRequest struct {
 	TaskDate string `json:"task_date"`
+	EndDate  string `json:"end_date"`
 	Content  string `json:"content" binding:"required"`
 	Priority string `json:"priority"`
 }
 
-// DispatchTaskRequest 发布任务请求；AssigneeID 为空或 0 表示「未指定」，进入任务大堂供全员抢单。
+// DispatchTaskRequest 发布任务请求；支持日期区间（task_date ~ end_date），AssigneeID 为空或 0 表示「未指定」。
 type DispatchTaskRequest struct {
 	AssigneeID *uint64 `json:"assignee_id"`
 	TaskDate   string  `json:"task_date"`
+	EndDate    string  `json:"end_date"`
 	Content    string  `json:"content" binding:"required"`
 	Priority   string  `json:"priority"`
 }
 
 type UpdateTaskRequest struct {
 	TaskDate string `json:"task_date"`
+	EndDate  string `json:"end_date"`
 	Content  string `json:"content" binding:"required"`
 	Priority string `json:"priority"`
 }
@@ -142,16 +149,38 @@ func assigneeMatches(assigneeID *uint64, target uint64) bool {
 	return assigneeID != nil && *assigneeID == target
 }
 
+func (s *TaskService) todayDate() time.Time {
+	now := time.Now().In(s.loc)
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.loc)
+}
+
+// taskAppearsOnCalendarDay 判断任务是否应展示在指定日历日期格中：
+// 1) dayStr 落在任务日期区间 [task_date, end_date] 内；
+// 2) 当 dayStr 为当天日期且任务未完成（status='todo'）且开始日期不晚于当天，始终展示在当天日期中。
+func taskAppearsOnCalendarDay(task model.Task, dayStr, todayStr string) bool {
+	startStr := task.TaskDate.Format("2006-01-02")
+	endStr := task.EffectiveEndDate().Format("2006-01-02")
+	if dayStr >= startStr && dayStr <= endStr {
+		return true
+	}
+	if dayStr == todayStr && task.Status == model.TaskStatusTodo && startStr <= todayStr {
+		return true
+	}
+	return false
+}
+
 // GetCalendar 返回以「周一」为起始日的整月日历网格及每日最多 previewLimit 条事务预览。
+// 只要未完成，「年历」中的“当天日期”格子永远显示所有未完成任务（含已超期未完成任务）。
 func (s *TaskService) GetCalendar(
 	ctx context.Context,
 	teamID, currentUserID uint64,
 	monthStr, status string,
 	previewLimit int,
 ) (*CalendarResponse, error) {
-	now := time.Now().In(s.loc)
+	today := s.todayDate()
+	todayStr := today.Format("2006-01-02")
 	if strings.TrimSpace(monthStr) == "" {
-		monthStr = now.Format("2006-01")
+		monthStr = today.Format("2006-01")
 	}
 
 	firstOfMonth, err := time.ParseInLocation("2006-01", monthStr, s.loc)
@@ -171,24 +200,31 @@ func (s *TaskService) GetCalendar(
 	}
 
 	gridStart, gridEnd := mondayCalendarRange(firstOfMonth)
-	tasks, err := s.taskRepo.ListByDateRange(ctx, teamID, gridStart, gridEnd, status)
+	gridStartStr := gridStart.Format("2006-01-02")
+	gridEndStr := gridEnd.Format("2006-01-02")
+
+	var carryOverToday *time.Time
+	if status == model.TaskStatusTodo && todayStr >= gridStartStr && todayStr <= gridEndStr {
+		carryOverToday = &today
+	}
+
+	tasks, err := s.taskRepo.ListByDateRange(ctx, teamID, gridStart, gridEnd, status, carryOverToday)
 	if err != nil {
 		return nil, err
 	}
 
-	grouped := make(map[string][]model.Task)
-	for i := range tasks {
-		key := tasks[i].TaskDate.Format("2006-01-02")
-		grouped[key] = append(grouped[key], tasks[i])
-	}
-
-	todayStr := now.Format("2006-01-02")
 	days := make([]CalendarDayDTO, 0, 42)
 	for cur := gridStart; !cur.After(gridEnd); cur = cur.AddDate(0, 0, 1) {
 		dateKey := cur.Format("2006-01-02")
-		dayTasks := grouped[dateKey]
 
-		// 排序：重要程度高优先 > 与我相关优先 > 创建时间早优先
+		dayTasks := make([]model.Task, 0)
+		for i := range tasks {
+			if taskAppearsOnCalendarDay(tasks[i], dateKey, todayStr) {
+				dayTasks = append(dayTasks, tasks[i])
+			}
+		}
+
+		// 排序：重要程度高优先 > 与我相关优先 > 开始日期早优先 > 创建时间早优先
 		sort.SliceStable(dayTasks, func(i, j int) bool {
 			if dayTasks[i].Priority != dayTasks[j].Priority {
 				return dayTasks[i].Priority > dayTasks[j].Priority
@@ -197,6 +233,11 @@ func (s *TaskService) GetCalendar(
 			jMine := assigneeMatches(dayTasks[j].AssigneeID, currentUserID)
 			if iMine != jMine {
 				return iMine
+			}
+			di := dayTasks[i].TaskDate.Format("2006-01-02")
+			dj := dayTasks[j].TaskDate.Format("2006-01-02")
+			if di != dj {
+				return di < dj
 			}
 			return dayTasks[i].CreatedAt.Before(dayTasks[j].CreatedAt)
 		})
@@ -217,6 +258,7 @@ func (s *TaskService) GetCalendar(
 				assigneeName = t.Assignee.Name
 				shortPrefix = t.Assignee.ShortName() + "·"
 			}
+			isOverdue := t.Status == model.TaskStatusTodo && t.EffectiveEndDate().Format("2006-01-02") < todayStr
 			visible = append(visible, CalendarMiniTaskDTO{
 				ID:           t.ID,
 				Title:        shortPrefix + firstLine(t.Content),
@@ -225,6 +267,7 @@ func (s *TaskService) GetCalendar(
 				IsUnassigned: isUnassigned,
 				IsMine:       assigneeMatches(t.AssigneeID, currentUserID),
 				IsDispatched: t.IsDispatched,
+				IsOverdue:    isOverdue,
 			})
 		}
 
@@ -247,13 +290,14 @@ func (s *TaskService) GetCalendar(
 	return &CalendarResponse{
 		Month:     firstOfMonth.Format("2006-01"),
 		Status:    status,
-		StartDate: gridStart.Format("2006-01-02"),
-		EndDate:   gridEnd.Format("2006-01-02"),
+		StartDate: gridStartStr,
+		EndDate:   gridEndStr,
 		Days:      days,
 	}, nil
 }
 
 // GetDayTasks 获取某一天团队所有成员的事务列表（支持状态与成员筛选）。
+// 当查询日期为「今天」时，自动包含所有截至今天仍未完成的任务（即使其结束日期已过）。
 func (s *TaskService) GetDayTasks(
 	ctx context.Context,
 	teamID, currentUserID uint64,
@@ -265,7 +309,10 @@ func (s *TaskService) GetDayTasks(
 		return nil, err
 	}
 
-	allDayTasks, err := s.taskRepo.ListByDate(ctx, teamID, targetDate, "", nil)
+	todayStr := s.todayDate().Format("2006-01-02")
+	isToday := targetDate.Format("2006-01-02") == todayStr
+
+	allDayTasks, err := s.taskRepo.ListByDate(ctx, teamID, targetDate, isToday, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -422,8 +469,10 @@ func sortHallTasks(tasks []model.Task, scope string, currentUserID uint64) {
 			}
 		}
 
-		if !tasks[i].TaskDate.Equal(tasks[j].TaskDate) {
-			return tasks[i].TaskDate.Before(tasks[j].TaskDate)
+		di := tasks[i].TaskDate.Format("2006-01-02")
+		dj := tasks[j].TaskDate.Format("2006-01-02")
+		if di != dj {
+			return di < dj
 		}
 		if tasks[i].Priority != tasks[j].Priority {
 			return tasks[i].Priority > tasks[j].Priority
@@ -462,14 +511,14 @@ func (s *TaskService) ClaimTask(ctx context.Context, teamID, userID, taskID uint
 	return &dto, nil
 }
 
-// CreateTask 自主新增团队共享事务。
+// CreateTask 自主新增团队共享事务（支持单日或日期区间）。
 func (s *TaskService) CreateTask(ctx context.Context, teamID, userID uint64, req CreateTaskRequest) (*TaskDetailDTO, error) {
 	content := strings.TrimSpace(req.Content)
 	if content == "" || len([]rune(content)) > 500 {
 		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "事务内容不能为空且不超过 500 字")
 	}
 
-	taskDate, err := s.parseDateOrToday(req.TaskDate)
+	startDate, endDate, err := s.parseDateRange(req.TaskDate, req.EndDate)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +533,8 @@ func (s *TaskService) CreateTask(ctx context.Context, teamID, userID uint64, req
 		TeamID:        teamID,
 		CreatorID:     userID,
 		AssigneeID:    &assigneeID,
-		TaskDate:      taskDate,
+		TaskDate:      startDate,
+		EndDate:       &endDate,
 		Content:       content,
 		Priority:      priority,
 		IsDispatched:  false,
@@ -504,14 +554,14 @@ func (s *TaskService) CreateTask(ctx context.Context, teamID, userID uint64, req
 	return &dto, nil
 }
 
-// DispatchTask 发布任务：支持指定成员（派遣并发送微信通知）或「未指定」（进入任务大堂供全员抢单）。
+// DispatchTask 发布任务：支持日期区间（task_date ~ end_date），支持指定成员（派遣并发送微信通知）或「未指定」（进入任务大堂供全员抢单）。
 func (s *TaskService) DispatchTask(ctx context.Context, teamID, dispatcherID uint64, req DispatchTaskRequest) (*TaskDetailDTO, error) {
 	content := strings.TrimSpace(req.Content)
 	if content == "" || len([]rune(content)) > 500 {
 		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "任务内容不能为空且不超过 500 字")
 	}
 
-	taskDate, err := s.parseDateOrToday(req.TaskDate)
+	startDate, endDate, err := s.parseDateRange(req.TaskDate, req.EndDate)
 	if err != nil {
 		return nil, err
 	}
@@ -546,7 +596,8 @@ func (s *TaskService) DispatchTask(ctx context.Context, teamID, dispatcherID uin
 		TeamID:        teamID,
 		CreatorID:     dispatcherID,
 		AssigneeID:    assigneeIDPtr,
-		TaskDate:      taskDate,
+		TaskDate:      startDate,
+		EndDate:       &endDate,
 		Content:       content,
 		Priority:      priority,
 		IsDispatched:  true,
@@ -654,7 +705,7 @@ func (s *TaskService) UpdateTaskStatus(ctx context.Context, teamID, userID, task
 	return &dto, nil
 }
 
-// UpdateTask 编辑事务日期、内容与重要程度。
+// UpdateTask 编辑事务日期区间、内容与重要程度。
 func (s *TaskService) UpdateTask(ctx context.Context, teamID, userID, taskID uint64, req UpdateTaskRequest) (*TaskDetailDTO, error) {
 	content := strings.TrimSpace(req.Content)
 	if content == "" || len([]rune(content)) > 500 {
@@ -673,12 +724,21 @@ func (s *TaskService) UpdateTask(ctx context.Context, teamID, userID, taskID uin
 		return nil, ErrForbidden
 	}
 
-	if strings.TrimSpace(req.TaskDate) != "" {
-		parsedDate, err := s.parseDateOrToday(req.TaskDate)
+	startStr := strings.TrimSpace(req.TaskDate)
+	endStr := strings.TrimSpace(req.EndDate)
+	if startStr != "" || endStr != "" {
+		if startStr == "" {
+			startStr = task.TaskDate.Format("2006-01-02")
+		}
+		if endStr == "" {
+			endStr = startStr
+		}
+		startDate, endDate, err := s.parseDateRange(startStr, endStr)
 		if err != nil {
 			return nil, err
 		}
-		task.TaskDate = parsedDate
+		task.TaskDate = startDate
+		task.EndDate = &endDate
 	}
 
 	if strings.TrimSpace(req.Priority) != "" {
@@ -716,14 +776,31 @@ func (s *TaskService) DeleteTask(ctx context.Context, teamID, userID, taskID uin
 func (s *TaskService) parseDateOrToday(dateStr string) (time.Time, error) {
 	trimmed := strings.TrimSpace(dateStr)
 	if trimmed == "" {
-		now := time.Now().In(s.loc)
-		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.loc), nil
+		return s.todayDate(), nil
 	}
 	parsed, err := time.ParseInLocation("2006-01-02", trimmed, s.loc)
 	if err != nil {
-		return time.Time{}, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "日期格式需为 YYYY-MM-DD，例如 2026-12-05")
+		return time.Time{}, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "日期格式需为 YYYY-MM-DD，例如 2026-12-08")
 	}
 	return parsed, nil
+}
+
+func (s *TaskService) parseDateRange(startStr, endStr string) (time.Time, time.Time, error) {
+	startDate, err := s.parseDateOrToday(startStr)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if strings.TrimSpace(endStr) == "" {
+		return startDate, startDate, nil
+	}
+	endDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(endStr), s.loc)
+	if err != nil {
+		return time.Time{}, time.Time{}, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "结束日期格式需为 YYYY-MM-DD")
+	}
+	if endDate.Format("2006-01-02") < startDate.Format("2006-01-02") {
+		return time.Time{}, time.Time{}, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "结束日期不能早于开始日期")
+	}
+	return startDate, endDate, nil
 }
 
 func (s *TaskService) toTaskDetailDTO(t *model.Task, currentUserID uint64) TaskDetailDTO {
@@ -744,6 +821,16 @@ func (s *TaskService) toTaskDetailDTO(t *model.Task, currentUserID uint64) TaskD
 		}
 	}
 
+	startStr := t.TaskDate.Format("2006-01-02")
+	endStr := t.EffectiveEndDate().Format("2006-01-02")
+	rangeLabel := startStr
+	if endStr > startStr {
+		rangeLabel = startStr + " ~ " + endStr
+	}
+
+	todayStr := s.todayDate().Format("2006-01-02")
+	isOverdue := t.Status == model.TaskStatusTodo && endStr < todayStr
+
 	confirmedAt := ""
 	if t.ConfirmedAt != nil {
 		confirmedAt = t.ConfirmedAt.In(s.loc).Format("15:04") + " 已确认"
@@ -760,7 +847,10 @@ func (s *TaskService) toTaskDetailDTO(t *model.Task, currentUserID uint64) TaskD
 
 	return TaskDetailDTO{
 		ID:             t.ID,
-		TaskDate:       t.TaskDate.Format("2006-01-02"),
+		TaskDate:       startStr,
+		EndDate:        endStr,
+		DateRangeLabel: rangeLabel,
+		IsOverdue:      isOverdue,
 		Content:        t.Content,
 		Priority:       model.PriorityToCode(t.Priority),
 		PriorityLabel:  model.PriorityToLabel(t.Priority),

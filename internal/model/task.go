@@ -26,6 +26,7 @@ type Task struct {
 	CreatorID     uint64         `gorm:"not null;index" json:"creator_id"`
 	AssigneeID    *uint64        `gorm:"index:idx_tasks_assignee_confirm,priority:1" json:"assignee_id"`
 	TaskDate      time.Time      `gorm:"type:date;not null;index:idx_tasks_team_date_status,priority:2" json:"task_date"`
+	EndDate       *time.Time     `gorm:"type:date;index" json:"end_date,omitempty"`
 	Content       string         `gorm:"type:text;not null" json:"content"`
 	Priority      int16          `gorm:"type:smallint;not null;default:2" json:"priority"`
 	IsDispatched  bool           `gorm:"not null;default:false" json:"is_dispatched"`
@@ -43,6 +44,14 @@ type Task struct {
 
 func (Task) TableName() string {
 	return "tasks"
+}
+
+// EffectiveEndDate 返回任务生效的结束日期（为空或早于开始日期时回退为开始日期）。
+func (t *Task) EffectiveEndDate() time.Time {
+	if t.EndDate != nil && t.EndDate.Format("2006-01-02") >= t.TaskDate.Format("2006-01-02") {
+		return *t.EndDate
+	}
+	return t.TaskDate
 }
 
 func PriorityToCode(p int16) string {

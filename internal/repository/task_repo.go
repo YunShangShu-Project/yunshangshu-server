@@ -14,8 +14,8 @@ type TaskRepository interface {
 	Update(ctx context.Context, task *model.Task) error
 	Delete(ctx context.Context, id, teamID uint64) error
 	FindByIDAndTeam(ctx context.Context, id, teamID uint64) (*model.Task, error)
-	ListByDateRange(ctx context.Context, teamID uint64, startDate, endDate time.Time, status string) ([]model.Task, error)
-	ListByDate(ctx context.Context, teamID uint64, date time.Time, status string, memberID *uint64) ([]model.Task, error)
+	ListByDateRange(ctx context.Context, teamID uint64, startDate, endDate time.Time, status string, carryOverToday *time.Time) ([]model.Task, error)
+	ListByDate(ctx context.Context, teamID uint64, date time.Time, isToday bool, status string, memberID *uint64) ([]model.Task, error)
 	ListHallTasks(ctx context.Context, teamID uint64, date *time.Time) ([]model.Task, error)
 	ClaimTask(ctx context.Context, taskID, teamID, userID uint64, claimedAt time.Time) (bool, error)
 	CountPendingConfirm(ctx context.Context, teamID, assigneeID uint64) (int64, error)
@@ -56,12 +56,28 @@ func (r *taskRepo) FindByIDAndTeam(ctx context.Context, id, teamID uint64) (*mod
 	return &task, nil
 }
 
-func (r *taskRepo) ListByDateRange(ctx context.Context, teamID uint64, startDate, endDate time.Time, status string) ([]model.Task, error) {
+// ListByDateRange 查询与 [startDate, endDate] 存在日期区间重叠的任务；
+// 当 carryOverToday 非空时，同时包含所有截至当天仍未完成（status='todo' 且 task_date <= today）的任务。
+func (r *taskRepo) ListByDateRange(ctx context.Context, teamID uint64, startDate, endDate time.Time, status string, carryOverToday *time.Time) ([]model.Task, error) {
 	var tasks []model.Task
+	startStr := startDate.Format("2006-01-02")
+	endStr := endDate.Format("2006-01-02")
+
 	q := r.db.WithContext(ctx).
 		Preload("Creator").
 		Preload("Assignee").
-		Where("team_id = ? AND task_date >= ? AND task_date <= ?", teamID, startDate.Format("2006-01-02"), endDate.Format("2006-01-02"))
+		Where("team_id = ?", teamID)
+
+	if carryOverToday != nil {
+		todayStr := carryOverToday.Format("2006-01-02")
+		q = q.Where(
+			"((task_date <= ? AND COALESCE(end_date, task_date) >= ?) OR (status = ? AND task_date <= ?))",
+			endStr, startStr, model.TaskStatusTodo, todayStr,
+		)
+	} else {
+		q = q.Where("task_date <= ? AND COALESCE(end_date, task_date) >= ?", endStr, startStr)
+	}
+
 	if status == model.TaskStatusTodo || status == model.TaskStatusDone {
 		q = q.Where("status = ?", status)
 	}
@@ -69,19 +85,34 @@ func (r *taskRepo) ListByDateRange(ctx context.Context, teamID uint64, startDate
 	return tasks, err
 }
 
-func (r *taskRepo) ListByDate(ctx context.Context, teamID uint64, date time.Time, status string, memberID *uint64) ([]model.Task, error) {
+// ListByDate 查询某一天生效的任务：
+// - 日期区间覆盖当天（task_date <= date <= COALESCE(end_date, task_date)）
+// - 若 isToday 为 true，额外始终包含所有截至当天仍未完成（status='todo' 且 task_date <= date）的任务。
+func (r *taskRepo) ListByDate(ctx context.Context, teamID uint64, date time.Time, isToday bool, status string, memberID *uint64) ([]model.Task, error) {
 	var tasks []model.Task
+	dateStr := date.Format("2006-01-02")
+
 	q := r.db.WithContext(ctx).
 		Preload("Creator").
 		Preload("Assignee").
-		Where("team_id = ? AND task_date = ?", teamID, date.Format("2006-01-02"))
+		Where("team_id = ?", teamID)
+
+	if isToday {
+		q = q.Where(
+			"((task_date <= ? AND COALESCE(end_date, task_date) >= ?) OR (status = ? AND task_date <= ?))",
+			dateStr, dateStr, model.TaskStatusTodo, dateStr,
+		)
+	} else {
+		q = q.Where("task_date <= ? AND COALESCE(end_date, task_date) >= ?", dateStr, dateStr)
+	}
+
 	if status == model.TaskStatusTodo || status == model.TaskStatusDone {
 		q = q.Where("status = ?", status)
 	}
 	if memberID != nil && *memberID > 0 {
 		q = q.Where("assignee_id = ?", *memberID)
 	}
-	err := q.Order("status DESC, priority DESC, created_at ASC").Find(&tasks).Error
+	err := q.Order("status DESC, priority DESC, task_date ASC, created_at ASC").Find(&tasks).Error
 	return tasks, err
 }
 
@@ -93,7 +124,8 @@ func (r *taskRepo) ListHallTasks(ctx context.Context, teamID uint64, date *time.
 		Preload("Assignee").
 		Where("team_id = ?", teamID)
 	if date != nil {
-		q = q.Where("task_date = ?", date.Format("2006-01-02"))
+		d := date.Format("2006-01-02")
+		q = q.Where("task_date <= ? AND COALESCE(end_date, task_date) >= ?", d, d)
 	}
 	err := q.Order("CASE WHEN assignee_id IS NULL THEN 0 ELSE 1 END ASC, task_date ASC, priority DESC, created_at DESC").
 		Find(&tasks).Error

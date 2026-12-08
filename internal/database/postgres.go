@@ -62,5 +62,7 @@ func AutoMigrate(db *gorm.DB) error {
 
 	// 兼容旧库：允许 tasks.assignee_id 为空以支持任务大堂“未指定”任务
 	_ = db.Exec("ALTER TABLE tasks ALTER COLUMN assignee_id DROP NOT NULL").Error
+	// 兼容旧库：补齐历史任务的 end_date 默认值
+	_ = db.Exec("UPDATE tasks SET end_date = task_date WHERE end_date IS NULL").Error
 	return nil
 }

@@ -81,3 +81,58 @@ func TestFormatCents(t *testing.T) {
 		t.Fatalf("expected 0.00, got %s", got)
 	}
 }
+
+func TestTaskAppearsOnCalendarDay(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	start := time.Date(2026, 12, 5, 0, 0, 0, 0, loc)
+	end := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
+	todayStr := "2026-12-08"
+
+	todoTask := model.Task{
+		TaskDate: start,
+		EndDate:  &end,
+		Status:   model.TaskStatusTodo,
+	}
+
+	// 区间内三天都应展示
+	for _, d := range []string{"2026-12-05", "2026-12-06", "2026-12-07"} {
+		if !taskAppearsOnCalendarDay(todoTask, d, todayStr) {
+			t.Fatalf("expected todo range task to appear on %s", d)
+		}
+	}
+	// 只要未完成，当天日期（2026-12-08）永远显示
+	if !taskAppearsOnCalendarDay(todoTask, todayStr, todayStr) {
+		t.Fatalf("expected unfinished task to carry over onto today %s", todayStr)
+	}
+	// 未来其他日期不展示
+	if taskAppearsOnCalendarDay(todoTask, "2026-12-09", todayStr) {
+		t.Fatalf("did not expect past task to appear on future day 2026-12-09")
+	}
+
+	// 已完成后不再延续到当天日期
+	doneTask := model.Task{
+		TaskDate: start,
+		EndDate:  &end,
+		Status:   model.TaskStatusDone,
+	}
+	if taskAppearsOnCalendarDay(doneTask, todayStr, todayStr) {
+		t.Fatalf("did not expect completed task to carry over onto today %s", todayStr)
+	}
+}
+
+func TestParseDateRangeValidation(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	svc := NewTaskService(nil, nil, nil, loc)
+
+	s, e, err := svc.parseDateRange("2026-12-08", "2026-12-10")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if s.Format("2006-01-02") != "2026-12-08" || e.Format("2006-01-02") != "2026-12-10" {
+		t.Fatalf("unexpected range: %s ~ %s", s.Format("2006-01-02"), e.Format("2006-01-02"))
+	}
+
+	if _, _, err := svc.parseDateRange("2026-12-10", "2026-12-08"); err == nil {
+		t.Fatalf("expected error when end_date < task_date")
+	}
+}
