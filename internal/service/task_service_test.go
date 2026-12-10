@@ -216,3 +216,31 @@ func TestBuildDispatchSubscribeData(t *testing.T) {
 		t.Fatalf("did not expect 47003 to be treated as quota exhausted")
 	}
 }
+
+func TestRollingYearMonths(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+
+	// 12 月：应展示 2026-12 ~ 2027-11 共 12 个月
+	decMonths := rollingYearMonths(time.Date(2026, 12, 10, 0, 0, 0, 0, loc), loc)
+	if len(decMonths) != 12 {
+		t.Fatalf("expected 12 months, got %d", len(decMonths))
+	}
+	if decMonths[0].Format("2006-01") != "2026-12" || decMonths[1].Format("2006-01") != "2027-01" || decMonths[11].Format("2006-01") != "2027-11" {
+		t.Fatalf("unexpected dec rolling months: first=%s second=%s last=%s",
+			decMonths[0].Format("2006-01"), decMonths[1].Format("2006-01"), decMonths[11].Format("2006-01"))
+	}
+
+	// 4 月：应展示 2026-04 ~ 2027-03
+	aprMonths := rollingYearMonths(time.Date(2026, 4, 20, 0, 0, 0, 0, loc), loc)
+	if aprMonths[0].Format("2006-01") != "2026-04" || aprMonths[11].Format("2006-01") != "2027-03" {
+		t.Fatalf("unexpected apr rolling months: first=%s last=%s",
+			aprMonths[0].Format("2006-01"), aprMonths[11].Format("2006-01"))
+	}
+
+	// 1 月：应展示 2026-01 ~ 2026-12
+	janMonths := rollingYearMonths(time.Date(2026, 1, 1, 0, 0, 0, 0, loc), loc)
+	if janMonths[0].Format("2006-01") != "2026-01" || janMonths[11].Format("2006-01") != "2026-12" {
+		t.Fatalf("unexpected jan rolling months: first=%s last=%s",
+			janMonths[0].Format("2006-01"), janMonths[11].Format("2006-01"))
+	}
+}

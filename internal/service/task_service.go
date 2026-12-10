@@ -111,6 +111,9 @@ type YearTaskItemDTO struct {
 }
 
 type YearMonthGroupDTO struct {
+	Year           int               `json:"year"`
+	YearLabel      string            `json:"year_label"`
+	ShowYear       bool              `json:"show_year"`
 	Month          int               `json:"month"`
 	MonthKey       string            `json:"month_key"`
 	MonthLabel     string            `json:"month_label"`
@@ -120,9 +123,10 @@ type YearMonthGroupDTO struct {
 }
 
 type YearCalendarResponse struct {
-	Year   int                 `json:"year"`
-	Status string              `json:"status"`
-	Months []YearMonthGroupDTO `json:"months"`
+	Year       int                 `json:"year"`
+	RangeLabel string              `json:"range_label"`
+	Status     string              `json:"status"`
+	Months     []YearMonthGroupDTO `json:"months"`
 }
 
 type CreateActivityRequest struct {
@@ -354,20 +358,25 @@ func (s *TaskService) GetCalendar(
 	}, nil
 }
 
-// GetYearSummary 按年份返回 1~12 月列表，仅包含「当前成员自己的任务 + 全员可见的活动日」。
+// rollingYearMonths 返回从 today 所在当月开始、连续 12 个月（当月 + 后续 11 个月）的月初日期列表。
+func rollingYearMonths(today time.Time, loc *time.Location) []time.Time {
+	base := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, loc)
+	months := make([]time.Time, 12)
+	for i := 0; i < 12; i++ {
+		months[i] = base.AddDate(0, i, 0)
+	}
+	return months
+}
+
+// GetYearSummary 返回从当月开始连续 12 个月（当月 + 后续 11 个月，不显示已过完的历史月份）列表，
+// 仅包含「当前成员自己的任务 + 全员可见的活动日」。
 func (s *TaskService) GetYearSummary(
 	ctx context.Context,
 	teamID, currentUserID uint64,
-	year int,
+	_ int,
 	status string,
 ) (*YearCalendarResponse, error) {
 	today := s.todayDate()
-	if year <= 0 {
-		year = today.Year()
-	}
-	if year < 2000 || year > 2100 {
-		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "年份范围需在 2000~2100 之间")
-	}
 
 	if status == "" {
 		status = model.TaskStatusTodo
@@ -376,23 +385,23 @@ func (s *TaskService) GetYearSummary(
 		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "状态参数仅支持 todo、done 或 all")
 	}
 
-	yearStart := time.Date(year, 1, 1, 0, 0, 0, 0, s.loc)
-	yearEnd := time.Date(year, 12, 31, 0, 0, 0, 0, s.loc)
+	monthStarts := rollingYearMonths(today, s.loc)
+	rangeStart := monthStarts[0]
+	rangeEnd := monthStarts[len(monthStarts)-1].AddDate(0, 1, -1)
 
 	queryStatus := status
 	if queryStatus == "all" {
 		queryStatus = ""
 	}
-	tasks, err := s.taskRepo.ListYearMineAndActivity(ctx, teamID, currentUserID, yearStart, yearEnd, queryStatus)
+	tasks, err := s.taskRepo.ListYearMineAndActivity(ctx, teamID, currentUserID, rangeStart, rangeEnd, queryStatus)
 	if err != nil {
 		return nil, err
 	}
 
 	currentMonthKey := today.Format("2006-01")
-	months := make([]YearMonthGroupDTO, 0, 12)
+	months := make([]YearMonthGroupDTO, 0, len(monthStarts))
 
-	for m := 1; m <= 12; m++ {
-		mStart := time.Date(year, time.Month(m), 1, 0, 0, 0, 0, s.loc)
+	for idxMonth, mStart := range monthStarts {
 		mEnd := mStart.AddDate(0, 1, -1)
 		mStartStr := mStart.Format("2006-01-02")
 		mEndStr := mEnd.Format("2006-01-02")
@@ -440,20 +449,29 @@ func (s *TaskService) GetYearSummary(
 			})
 		}
 
+		showYear := idxMonth == 0 || mStart.Month() == time.January
 		months = append(months, YearMonthGroupDTO{
-			Month:          m,
+			Year:           mStart.Year(),
+			YearLabel:      fmt.Sprintf("%d年", mStart.Year()),
+			ShowYear:       showYear,
+			Month:          int(mStart.Month()),
 			MonthKey:       mKey,
-			MonthLabel:     fmt.Sprintf("%d月", m),
+			MonthLabel:     fmt.Sprintf("%d月", int(mStart.Month())),
 			IsCurrentMonth: mKey == currentMonthKey,
 			ItemCount:      len(items),
 			Items:          items,
 		})
 	}
 
+	firstMonth := monthStarts[0]
+	lastMonth := monthStarts[len(monthStarts)-1]
+	rangeLabel := fmt.Sprintf("%s - %s", firstMonth.Format("2006.01"), lastMonth.Format("2006.01"))
+
 	return &YearCalendarResponse{
-		Year:   year,
-		Status: status,
-		Months: months,
+		Year:       today.Year(),
+		RangeLabel: rangeLabel,
+		Status:     status,
+		Months:     months,
 	}, nil
 }
 
