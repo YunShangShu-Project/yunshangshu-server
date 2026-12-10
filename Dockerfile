@@ -6,8 +6,11 @@ WORKDIR /src
 
 RUN apk add --no-cache git ca-certificates tzdata
 
+# 暂时仅打包 AMD64（后续恢复 ARM 多架构构建时移除 GOARCH=amd64，并取消下方 TARGETARCH 注释）
+# ARG TARGETARCH
 ENV CGO_ENABLED=0 \
     GOOS=linux \
+    GOARCH=amd64 \
     GOTOOLCHAIN=auto
 
 COPY go.mod go.sum ./

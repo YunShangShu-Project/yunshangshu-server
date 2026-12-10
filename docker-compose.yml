@@ -25,6 +25,8 @@ services:
     # 生产环境可直接拉取 Docker Hub 镜像（配置 .env 中的 DOCKERHUB_USERNAME 与 IMAGE_TAG）
     # 本地开发可执行: docker compose up -d --build
     image: ${DOCKERHUB_USERNAME:-yourname}/${DOCKERHUB_IMAGE_NAME:-yunshangshu-server}:${IMAGE_TAG:-latest}
+    # 暂时固定使用 AMD64 架构（恢复多架构时可注释掉）
+    platform: linux/amd64
     build:
       context: .
       dockerfile: Dockerfile
