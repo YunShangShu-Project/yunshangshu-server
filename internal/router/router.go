@@ -56,10 +56,12 @@ func Setup(
 			// 工作事务与任务大堂模块
 			tasks := authed.Group("/tasks")
 			{
+				tasks.GET("/year", h.Task.GetYear)
 				tasks.GET("/calendar", h.Task.GetCalendar)
 				tasks.GET("/day", h.Task.GetDayTasks)
 				tasks.GET("/hall", h.Task.ListHall)
 				tasks.POST("", h.Task.Create)
+				tasks.POST("/activity", h.Task.CreateActivity)
 				tasks.POST("/dispatch", h.Task.Dispatch)
 				tasks.POST("/:id/claim", h.Task.Claim)
 				tasks.PATCH("/:id/confirm", h.Task.Confirm)

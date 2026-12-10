@@ -84,39 +84,69 @@ func TestFormatCents(t *testing.T) {
 
 func TestTaskAppearsOnCalendarDay(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
-	start := time.Date(2026, 12, 5, 0, 0, 0, 0, loc)
-	end := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
-	todayStr := "2026-12-08"
+	start := time.Date(2026, 12, 8, 0, 0, 0, 0, loc)
+	end := time.Date(2026, 12, 12, 0, 0, 0, 0, loc)
+	todayStr := "2026-12-10"
 
+	// 1. 已开始的未完成区间任务：在月历中只显示一次，即当天（2026-12-10），不在发布日/其他天重复显示
 	todoTask := model.Task{
 		TaskDate: start,
 		EndDate:  &end,
 		Status:   model.TaskStatusTodo,
 	}
-
-	// 区间内三天都应展示
-	for _, d := range []string{"2026-12-05", "2026-12-06", "2026-12-07"} {
-		if !taskAppearsOnCalendarDay(todoTask, d, todayStr) {
-			t.Fatalf("expected todo range task to appear on %s", d)
+	for _, d := range []string{"2026-12-08", "2026-12-09", "2026-12-11", "2026-12-12"} {
+		if taskAppearsOnCalendarDay(todoTask, d, todayStr, loc) {
+			t.Fatalf("did not expect active todo task to duplicate on %s (should only show on today %s)", d, todayStr)
 		}
 	}
-	// 只要未完成，当天日期（2026-12-08）永远显示
-	if !taskAppearsOnCalendarDay(todoTask, todayStr, todayStr) {
-		t.Fatalf("expected unfinished task to carry over onto today %s", todayStr)
-	}
-	// 未来其他日期不展示
-	if taskAppearsOnCalendarDay(todoTask, "2026-12-09", todayStr) {
-		t.Fatalf("did not expect past task to appear on future day 2026-12-09")
+	if !taskAppearsOnCalendarDay(todoTask, todayStr, todayStr, loc) {
+		t.Fatalf("expected unfinished task to appear once on today %s", todayStr)
 	}
 
-	// 已完成后不再延续到当天日期
-	doneTask := model.Task{
-		TaskDate: start,
-		EndDate:  &end,
-		Status:   model.TaskStatusDone,
+	// 2. 尚未开始的未来任务：只在开始日期显示一次
+	futureStart := time.Date(2026, 12, 15, 0, 0, 0, 0, loc)
+	futureEnd := time.Date(2026, 12, 17, 0, 0, 0, 0, loc)
+	futureTask := model.Task{
+		TaskDate: futureStart,
+		EndDate:  &futureEnd,
+		Status:   model.TaskStatusTodo,
 	}
-	if taskAppearsOnCalendarDay(doneTask, todayStr, todayStr) {
-		t.Fatalf("did not expect completed task to carry over onto today %s", todayStr)
+	if !taskAppearsOnCalendarDay(futureTask, "2026-12-15", todayStr, loc) {
+		t.Fatalf("expected future task to appear on its start date 2026-12-15")
+	}
+	if taskAppearsOnCalendarDay(futureTask, "2026-12-16", todayStr, loc) || taskAppearsOnCalendarDay(futureTask, todayStr, todayStr, loc) {
+		t.Fatalf("did not expect future task to appear on non-start days")
+	}
+
+	// 3. 已完成任务：仅在完成当天显示一次
+	completedAt := time.Date(2026, 12, 9, 18, 0, 0, 0, loc)
+	doneTask := model.Task{
+		TaskDate:    start,
+		EndDate:     &end,
+		Status:      model.TaskStatusDone,
+		CompletedAt: &completedAt,
+	}
+	if !taskAppearsOnCalendarDay(doneTask, "2026-12-09", todayStr, loc) {
+		t.Fatalf("expected completed task to appear on completion day 2026-12-09")
+	}
+	if taskAppearsOnCalendarDay(doneTask, todayStr, todayStr, loc) || taskAppearsOnCalendarDay(doneTask, "2026-12-08", todayStr, loc) {
+		t.Fatalf("did not expect completed task to appear on other days")
+	}
+
+	// 4. 活动日：按实际活动日期区间展示
+	actStart := time.Date(2026, 12, 8, 0, 0, 0, 0, loc)
+	actEnd := time.Date(2026, 12, 9, 0, 0, 0, 0, loc)
+	activity := model.Task{
+		TaskDate:   actStart,
+		EndDate:    &actEnd,
+		IsActivity: true,
+		Status:     model.TaskStatusTodo,
+	}
+	if !taskAppearsOnCalendarDay(activity, "2026-12-08", todayStr, loc) || !taskAppearsOnCalendarDay(activity, "2026-12-09", todayStr, loc) {
+		t.Fatalf("expected activity day to appear across its date range")
+	}
+	if taskAppearsOnCalendarDay(activity, todayStr, todayStr, loc) {
+		t.Fatalf("did not expect past activity day to carry over to today")
 	}
 }
 
@@ -134,5 +164,22 @@ func TestParseDateRangeValidation(t *testing.T) {
 
 	if _, _, err := svc.parseDateRange("2026-12-10", "2026-12-08"); err == nil {
 		t.Fatalf("expected error when end_date < task_date")
+	}
+}
+
+func TestFormatShortChineseDateRange(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	d1 := time.Date(2026, 2, 1, 0, 0, 0, 0, loc)
+	d2 := time.Date(2026, 2, 2, 0, 0, 0, 0, loc)
+	d3 := time.Date(2026, 3, 5, 0, 0, 0, 0, loc)
+
+	if got := formatShortChineseDateRange(d1, d1); got != "2月1日" {
+		t.Fatalf("expected 2月1日, got %s", got)
+	}
+	if got := formatShortChineseDateRange(d1, d2); got != "2月1-2日" {
+		t.Fatalf("expected 2月1-2日, got %s", got)
+	}
+	if got := formatShortChineseDateRange(d1, d3); got != "2月1日-3月5日" {
+		t.Fatalf("expected 2月1日-3月5日, got %s", got)
 	}
 }

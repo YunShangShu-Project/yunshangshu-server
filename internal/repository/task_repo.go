@@ -15,6 +15,7 @@ type TaskRepository interface {
 	Delete(ctx context.Context, id, teamID uint64) error
 	FindByIDAndTeam(ctx context.Context, id, teamID uint64) (*model.Task, error)
 	ListByDateRange(ctx context.Context, teamID uint64, startDate, endDate time.Time, status string, carryOverToday *time.Time) ([]model.Task, error)
+	ListYearMineAndActivity(ctx context.Context, teamID, userID uint64, yearStart, yearEnd time.Time, status string) ([]model.Task, error)
 	ListByDate(ctx context.Context, teamID uint64, date time.Time, isToday bool, status string, memberID *uint64) ([]model.Task, error)
 	ListHallTasks(ctx context.Context, teamID uint64, date *time.Time) ([]model.Task, error)
 	ClaimTask(ctx context.Context, taskID, teamID, userID uint64, claimedAt time.Time) (bool, error)
@@ -56,12 +57,12 @@ func (r *taskRepo) FindByIDAndTeam(ctx context.Context, id, teamID uint64) (*mod
 	return &task, nil
 }
 
-// ListByDateRange 查询与 [startDate, endDate] 存在日期区间重叠的任务；
-// 当 carryOverToday 非空时，同时包含所有截至当天仍未完成（status='todo' 且 task_date <= today）的任务。
+// ListByDateRange 查询可能展示在 [startDate, endDate] 内的任务候选集，再由服务层按单日展示规则精确归位。
 func (r *taskRepo) ListByDateRange(ctx context.Context, teamID uint64, startDate, endDate time.Time, status string, carryOverToday *time.Time) ([]model.Task, error) {
 	var tasks []model.Task
 	startStr := startDate.Format("2006-01-02")
 	endStr := endDate.Format("2006-01-02")
+	endExclusive := endDate.AddDate(0, 0, 1)
 
 	q := r.db.WithContext(ctx).
 		Preload("Creator").
@@ -71,11 +72,17 @@ func (r *taskRepo) ListByDateRange(ctx context.Context, teamID uint64, startDate
 	if carryOverToday != nil {
 		todayStr := carryOverToday.Format("2006-01-02")
 		q = q.Where(
-			"((task_date <= ? AND COALESCE(end_date, task_date) >= ?) OR (status = ? AND task_date <= ?))",
-			endStr, startStr, model.TaskStatusTodo, todayStr,
+			"((task_date <= ? AND COALESCE(end_date, task_date) >= ?) OR (status = ? AND is_activity = ? AND task_date <= ?) OR (status = ? AND completed_at >= ? AND completed_at < ?))",
+			endStr, startStr,
+			model.TaskStatusTodo, false, todayStr,
+			model.TaskStatusDone, startDate, endExclusive,
 		)
 	} else {
-		q = q.Where("task_date <= ? AND COALESCE(end_date, task_date) >= ?", endStr, startStr)
+		q = q.Where(
+			"((task_date <= ? AND COALESCE(end_date, task_date) >= ?) OR (status = ? AND completed_at >= ? AND completed_at < ?))",
+			endStr, startStr,
+			model.TaskStatusDone, startDate, endExclusive,
+		)
 	}
 
 	if status == model.TaskStatusTodo || status == model.TaskStatusDone {
@@ -85,12 +92,30 @@ func (r *taskRepo) ListByDateRange(ctx context.Context, teamID uint64, startDate
 	return tasks, err
 }
 
-// ListByDate 查询某一天生效的任务：
-// - 日期区间覆盖当天（task_date <= date <= COALESCE(end_date, task_date)）
-// - 若 isToday 为 true，额外始终包含所有截至当天仍未完成（status='todo' 且 task_date <= date）的任务。
+// ListYearMineAndActivity 查询指定年份内「当前成员自己的任务 + 全员可见的活动日」任务。
+func (r *taskRepo) ListYearMineAndActivity(ctx context.Context, teamID, userID uint64, yearStart, yearEnd time.Time, status string) ([]model.Task, error) {
+	var tasks []model.Task
+	startStr := yearStart.Format("2006-01-02")
+	endStr := yearEnd.Format("2006-01-02")
+
+	q := r.db.WithContext(ctx).
+		Preload("Creator").
+		Preload("Assignee").
+		Where("team_id = ? AND (assignee_id = ? OR is_activity = ?) AND task_date <= ? AND COALESCE(end_date, task_date) >= ?",
+			teamID, userID, true, endStr, startStr)
+
+	if status == model.TaskStatusTodo || status == model.TaskStatusDone {
+		q = q.Where("status = ?", status)
+	}
+	err := q.Order("task_date ASC, is_activity DESC, priority DESC, created_at ASC").Find(&tasks).Error
+	return tasks, err
+}
+
+// ListByDate 查询某一天可能展示的任务候选集（与月历规则完全一致）。
 func (r *taskRepo) ListByDate(ctx context.Context, teamID uint64, date time.Time, isToday bool, status string, memberID *uint64) ([]model.Task, error) {
 	var tasks []model.Task
 	dateStr := date.Format("2006-01-02")
+	nextDay := date.AddDate(0, 0, 1)
 
 	q := r.db.WithContext(ctx).
 		Preload("Creator").
@@ -99,11 +124,17 @@ func (r *taskRepo) ListByDate(ctx context.Context, teamID uint64, date time.Time
 
 	if isToday {
 		q = q.Where(
-			"((task_date <= ? AND COALESCE(end_date, task_date) >= ?) OR (status = ? AND task_date <= ?))",
-			dateStr, dateStr, model.TaskStatusTodo, dateStr,
+			"((task_date <= ? AND COALESCE(end_date, task_date) >= ?) OR (status = ? AND is_activity = ? AND task_date <= ?) OR (status = ? AND completed_at >= ? AND completed_at < ?))",
+			dateStr, dateStr,
+			model.TaskStatusTodo, false, dateStr,
+			model.TaskStatusDone, date, nextDay,
 		)
 	} else {
-		q = q.Where("task_date <= ? AND COALESCE(end_date, task_date) >= ?", dateStr, dateStr)
+		q = q.Where(
+			"((task_date <= ? AND COALESCE(end_date, task_date) >= ?) OR (status = ? AND completed_at >= ? AND completed_at < ?))",
+			dateStr, dateStr,
+			model.TaskStatusDone, date, nextDay,
+		)
 	}
 
 	if status == model.TaskStatusTodo || status == model.TaskStatusDone {
@@ -116,13 +147,13 @@ func (r *taskRepo) ListByDate(ctx context.Context, teamID uint64, date time.Time
 	return tasks, err
 }
 
-// ListHallTasks 查询任务大堂所属团队的任务（包含未完成与已完成），并保证未指定任务优先靠前。
+// ListHallTasks 查询任务大堂所属团队的非活动日任务（包含未完成与已完成），并保证未指定任务优先靠前。
 func (r *taskRepo) ListHallTasks(ctx context.Context, teamID uint64, date *time.Time) ([]model.Task, error) {
 	var tasks []model.Task
 	q := r.db.WithContext(ctx).
 		Preload("Creator").
 		Preload("Assignee").
-		Where("team_id = ?", teamID)
+		Where("team_id = ? AND is_activity = ?", teamID, false)
 	if date != nil {
 		d := date.Format("2006-01-02")
 		q = q.Where("task_date <= ? AND COALESCE(end_date, task_date) >= ?", d, d)
@@ -132,11 +163,12 @@ func (r *taskRepo) ListHallTasks(ctx context.Context, teamID uint64, date *time.
 	return tasks, err
 }
 
-// ClaimTask 使用单条条件 UPDATE 原子抢占「未指定」任务，防止多成员并发抢单冲突。
+// ClaimTask 使用单条条件 UPDATE 原子抢占「未指定」非活动日任务，防止多成员并发抢单冲突。
 func (r *taskRepo) ClaimTask(ctx context.Context, taskID, teamID, userID uint64, claimedAt time.Time) (bool, error) {
 	res := r.db.WithContext(ctx).
 		Model(&model.Task{}).
-		Where("id = ? AND team_id = ? AND assignee_id IS NULL AND status = ?", taskID, teamID, model.TaskStatusTodo).
+		Where("id = ? AND team_id = ? AND is_activity = ? AND assignee_id IS NULL AND status = ?",
+			taskID, teamID, false, model.TaskStatusTodo).
 		Updates(map[string]any{
 			"assignee_id":    userID,
 			"confirm_status": model.ConfirmStatusConfirmed,

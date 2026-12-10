@@ -29,6 +29,7 @@ type Task struct {
 	EndDate       *time.Time     `gorm:"type:date;index" json:"end_date,omitempty"`
 	Content       string         `gorm:"type:text;not null" json:"content"`
 	Priority      int16          `gorm:"type:smallint;not null;default:2" json:"priority"`
+	IsActivity    bool           `gorm:"not null;default:false;index" json:"is_activity"`
 	IsDispatched  bool           `gorm:"not null;default:false" json:"is_dispatched"`
 	ConfirmStatus string         `gorm:"type:varchar(20);not null;default:'none';index:idx_tasks_assignee_confirm,priority:2" json:"confirm_status"`
 	ConfirmedAt   *time.Time     `json:"confirmed_at,omitempty"`

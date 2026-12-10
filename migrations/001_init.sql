@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     end_date DATE,
     content TEXT NOT NULL,
     priority SMALLINT NOT NULL DEFAULT 2,
+    is_activity BOOLEAN NOT NULL DEFAULT FALSE,
     is_dispatched BOOLEAN NOT NULL DEFAULT FALSE,
     confirm_status VARCHAR(20) NOT NULL DEFAULT 'none',
     confirmed_at TIMESTAMPTZ,
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_team_date_status ON tasks(team_id, task_date, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_end_date ON tasks(end_date);
+CREATE INDEX IF NOT EXISTS idx_tasks_is_activity ON tasks(is_activity);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee_confirm ON tasks(assignee_id, confirm_status);
 CREATE INDEX IF NOT EXISTS idx_tasks_deleted_at ON tasks(deleted_at);
 

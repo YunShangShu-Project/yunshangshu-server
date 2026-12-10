@@ -42,6 +42,49 @@ func (h *TaskHandler) GetCalendar(c *gin.Context) {
 	OK(c, resp)
 }
 
+func (h *TaskHandler) GetYear(c *gin.Context) {
+	year := 0
+	if raw := c.Query("year"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			year = parsed
+		}
+	}
+	status := c.Query("status")
+
+	resp, err := h.taskSvc.GetYearSummary(
+		c.Request.Context(),
+		middleware.CurrentTeamID(c),
+		middleware.CurrentUserID(c),
+		year,
+		status,
+	)
+	if err != nil {
+		HandleError(c, err)
+		return
+	}
+	OK(c, resp)
+}
+
+func (h *TaskHandler) CreateActivity(c *gin.Context) {
+	var req service.CreateActivityRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "请填写活动日内容")
+		return
+	}
+
+	resp, err := h.taskSvc.CreateActivity(
+		c.Request.Context(),
+		middleware.CurrentTeamID(c),
+		middleware.CurrentUserID(c),
+		req,
+	)
+	if err != nil {
+		HandleError(c, err)
+		return
+	}
+	Created(c, resp)
+}
+
 func (h *TaskHandler) GetDayTasks(c *gin.Context) {
 	date := c.Query("date")
 	status := c.Query("status")

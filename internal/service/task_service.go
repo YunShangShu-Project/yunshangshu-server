@@ -23,6 +23,7 @@ type CalendarMiniTaskDTO struct {
 	Title        string `json:"title"`
 	Priority     string `json:"priority"`
 	AssigneeName string `json:"assignee_name"`
+	IsActivity   bool   `json:"is_activity"`
 	IsUnassigned bool   `json:"is_unassigned"`
 	IsMine       bool   `json:"is_mine"`
 	IsDispatched bool   `json:"is_dispatched"`
@@ -61,6 +62,7 @@ type TaskDetailDTO struct {
 	AssigneeID     uint64 `json:"assignee_id"`
 	AssigneeName   string `json:"assignee_name"`
 	AssigneeShort  string `json:"assignee_short"`
+	IsActivity     bool   `json:"is_activity"`
 	IsUnassigned   bool   `json:"is_unassigned"`
 	IsMine         bool   `json:"is_mine"`
 	IsDispatched   bool   `json:"is_dispatched"`
@@ -92,6 +94,42 @@ type HallTasksResponse struct {
 	DoneCount       int             `json:"done_count"`
 	MineCount       int             `json:"mine_count"`
 	Items           []TaskDetailDTO `json:"items"`
+}
+
+type YearTaskItemDTO struct {
+	ID                 uint64 `json:"id"`
+	Seq                int    `json:"seq"`
+	Content            string `json:"content"`
+	Priority           string `json:"priority"`
+	PriorityShortLabel string `json:"priority_short_label"`
+	IsActivity         bool   `json:"is_activity"`
+	IsMine             bool   `json:"is_mine"`
+	TaskDate           string `json:"task_date"`
+	EndDate            string `json:"end_date"`
+	ShortDateLabel     string `json:"short_date_label"`
+	Status             string `json:"status"`
+}
+
+type YearMonthGroupDTO struct {
+	Month          int               `json:"month"`
+	MonthKey       string            `json:"month_key"`
+	MonthLabel     string            `json:"month_label"`
+	IsCurrentMonth bool              `json:"is_current_month"`
+	ItemCount      int               `json:"item_count"`
+	Items          []YearTaskItemDTO `json:"items"`
+}
+
+type YearCalendarResponse struct {
+	Year   int                 `json:"year"`
+	Status string              `json:"status"`
+	Months []YearMonthGroupDTO `json:"months"`
+}
+
+type CreateActivityRequest struct {
+	TaskDate string `json:"task_date"`
+	EndDate  string `json:"end_date"`
+	Content  string `json:"content" binding:"required"`
+	Priority string `json:"priority"`
 }
 
 type CreateTaskRequest struct {
@@ -154,19 +192,35 @@ func (s *TaskService) todayDate() time.Time {
 	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.loc)
 }
 
-// taskAppearsOnCalendarDay 判断任务是否应展示在指定日历日期格中：
-// 1) dayStr 落在任务日期区间 [task_date, end_date] 内；
-// 2) 当 dayStr 为当天日期且任务未完成（status='todo'）且开始日期不晚于当天，始终展示在当天日期中。
-func taskAppearsOnCalendarDay(task model.Task, dayStr, todayStr string) bool {
+// taskAppearsOnCalendarDay 判断任务是否应展示在指定日历日期格中（确保非活动日任务在月历中只显示一次，不重复出现）：
+// 1) 活动日（is_activity=true）：按其实际活动日期区间 [task_date, end_date] 展示；
+// 2) 已完成普通任务（status='done'）：仅在其完成当天（无完成时间则回退到开始日期）展示一次；
+// 3) 未完成普通任务（status='todo'）：
+//    - 开始日期不晚于当天（task_date <= today）：只显示一次，固定显示在「当天（today）」；
+//    - 尚未开始的未来任务（task_date > today）：只显示一次，显示在其开始日期（task_date）。
+func taskAppearsOnCalendarDay(task model.Task, dayStr, todayStr string, loc *time.Location) bool {
 	startStr := task.TaskDate.Format("2006-01-02")
 	endStr := task.EffectiveEndDate().Format("2006-01-02")
-	if dayStr >= startStr && dayStr <= endStr {
-		return true
+
+	if task.IsActivity {
+		return dayStr >= startStr && dayStr <= endStr
 	}
-	if dayStr == todayStr && task.Status == model.TaskStatusTodo && startStr <= todayStr {
-		return true
+
+	if task.Status == model.TaskStatusDone {
+		doneDay := startStr
+		if task.CompletedAt != nil {
+			if loc == nil {
+				loc = time.Local
+			}
+			doneDay = task.CompletedAt.In(loc).Format("2006-01-02")
+		}
+		return dayStr == doneDay
 	}
-	return false
+
+	if startStr <= todayStr {
+		return dayStr == todayStr
+	}
+	return dayStr == startStr
 }
 
 // GetCalendar 返回以「周一」为起始日的整月日历网格及每日最多 previewLimit 条事务预览。
@@ -219,7 +273,7 @@ func (s *TaskService) GetCalendar(
 
 		dayTasks := make([]model.Task, 0)
 		for i := range tasks {
-			if taskAppearsOnCalendarDay(tasks[i], dateKey, todayStr) {
+			if taskAppearsOnCalendarDay(tasks[i], dateKey, todayStr, s.loc) {
 				dayTasks = append(dayTasks, tasks[i])
 			}
 		}
@@ -251,10 +305,13 @@ func (s *TaskService) GetCalendar(
 		visible := make([]CalendarMiniTaskDTO, 0, limit)
 		for k := 0; k < limit; k++ {
 			t := dayTasks[k]
-			isUnassigned := t.AssigneeID == nil
+			isUnassigned := !t.IsActivity && t.AssigneeID == nil
 			assigneeName := "未指定"
 			shortPrefix := "待·"
-			if !isUnassigned && t.Assignee != nil {
+			if t.IsActivity {
+				assigneeName = "活动日"
+				shortPrefix = "活·"
+			} else if !isUnassigned && t.Assignee != nil {
 				assigneeName = t.Assignee.Name
 				shortPrefix = t.Assignee.ShortName() + "·"
 			}
@@ -264,6 +321,7 @@ func (s *TaskService) GetCalendar(
 				Title:        shortPrefix + firstLine(t.Content),
 				Priority:     model.PriorityToCode(t.Priority),
 				AssigneeName: assigneeName,
+				IsActivity:   t.IsActivity,
 				IsUnassigned: isUnassigned,
 				IsMine:       assigneeMatches(t.AssigneeID, currentUserID),
 				IsDispatched: t.IsDispatched,
@@ -296,6 +354,152 @@ func (s *TaskService) GetCalendar(
 	}, nil
 }
 
+// GetYearSummary 按年份返回 1~12 月列表，仅包含「当前成员自己的任务 + 全员可见的活动日」。
+func (s *TaskService) GetYearSummary(
+	ctx context.Context,
+	teamID, currentUserID uint64,
+	year int,
+	status string,
+) (*YearCalendarResponse, error) {
+	today := s.todayDate()
+	if year <= 0 {
+		year = today.Year()
+	}
+	if year < 2000 || year > 2100 {
+		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "年份范围需在 2000~2100 之间")
+	}
+
+	if status == "" {
+		status = model.TaskStatusTodo
+	}
+	if status != model.TaskStatusTodo && status != model.TaskStatusDone && status != "all" {
+		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "状态参数仅支持 todo、done 或 all")
+	}
+
+	yearStart := time.Date(year, 1, 1, 0, 0, 0, 0, s.loc)
+	yearEnd := time.Date(year, 12, 31, 0, 0, 0, 0, s.loc)
+
+	queryStatus := status
+	if queryStatus == "all" {
+		queryStatus = ""
+	}
+	tasks, err := s.taskRepo.ListYearMineAndActivity(ctx, teamID, currentUserID, yearStart, yearEnd, queryStatus)
+	if err != nil {
+		return nil, err
+	}
+
+	currentMonthKey := today.Format("2006-01")
+	months := make([]YearMonthGroupDTO, 0, 12)
+
+	for m := 1; m <= 12; m++ {
+		mStart := time.Date(year, time.Month(m), 1, 0, 0, 0, 0, s.loc)
+		mEnd := mStart.AddDate(0, 1, -1)
+		mStartStr := mStart.Format("2006-01-02")
+		mEndStr := mEnd.Format("2006-01-02")
+		mKey := mStart.Format("2006-01")
+
+		monthTasks := make([]model.Task, 0)
+		for i := range tasks {
+			tStart := tasks[i].TaskDate.Format("2006-01-02")
+			tEnd := tasks[i].EffectiveEndDate().Format("2006-01-02")
+			if tStart <= mEndStr && tEnd >= mStartStr {
+				monthTasks = append(monthTasks, tasks[i])
+			}
+		}
+
+		sort.SliceStable(monthTasks, func(i, j int) bool {
+			di := monthTasks[i].TaskDate.Format("2006-01-02")
+			dj := monthTasks[j].TaskDate.Format("2006-01-02")
+			if di != dj {
+				return di < dj
+			}
+			if monthTasks[i].IsActivity != monthTasks[j].IsActivity {
+				return monthTasks[i].IsActivity
+			}
+			if monthTasks[i].Priority != monthTasks[j].Priority {
+				return monthTasks[i].Priority > monthTasks[j].Priority
+			}
+			return monthTasks[i].CreatedAt.Before(monthTasks[j].CreatedAt)
+		})
+
+		items := make([]YearTaskItemDTO, 0, len(monthTasks))
+		for idx, t := range monthTasks {
+			endDate := t.EffectiveEndDate()
+			items = append(items, YearTaskItemDTO{
+				ID:                 t.ID,
+				Seq:                idx + 1,
+				Content:            firstLine(t.Content),
+				Priority:           model.PriorityToCode(t.Priority),
+				PriorityShortLabel: priorityShortLabel(t.Priority),
+				IsActivity:         t.IsActivity,
+				IsMine:             assigneeMatches(t.AssigneeID, currentUserID),
+				TaskDate:           t.TaskDate.Format("2006-01-02"),
+				EndDate:            endDate.Format("2006-01-02"),
+				ShortDateLabel:     formatShortChineseDateRange(t.TaskDate, endDate),
+				Status:             t.Status,
+			})
+		}
+
+		months = append(months, YearMonthGroupDTO{
+			Month:          m,
+			MonthKey:       mKey,
+			MonthLabel:     fmt.Sprintf("%d月", m),
+			IsCurrentMonth: mKey == currentMonthKey,
+			ItemCount:      len(items),
+			Items:          items,
+		})
+	}
+
+	return &YearCalendarResponse{
+		Year:   year,
+		Status: status,
+		Months: months,
+	}, nil
+}
+
+// CreateActivity 发布全员可见的「活动日」事项（支持日期区间与重要程度）。
+func (s *TaskService) CreateActivity(ctx context.Context, teamID, userID uint64, req CreateActivityRequest) (*TaskDetailDTO, error) {
+	content := strings.TrimSpace(req.Content)
+	if content == "" || len([]rune(content)) > 500 {
+		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "活动日内容不能为空且不超过 500 字")
+	}
+
+	startDate, endDate, err := s.parseDateRange(req.TaskDate, req.EndDate)
+	if err != nil {
+		return nil, err
+	}
+
+	priority, ok := model.ParsePriority(req.Priority)
+	if !ok {
+		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "重要程度仅支持 high / medium / low")
+	}
+
+	task := &model.Task{
+		TeamID:        teamID,
+		CreatorID:     userID,
+		AssigneeID:    nil,
+		TaskDate:      startDate,
+		EndDate:       &endDate,
+		Content:       content,
+		Priority:      priority,
+		IsActivity:    true,
+		IsDispatched:  false,
+		ConfirmStatus: model.ConfirmStatusNone,
+		Status:        model.TaskStatusTodo,
+	}
+
+	if err := s.taskRepo.Create(ctx, task); err != nil {
+		return nil, err
+	}
+
+	loaded, err := s.taskRepo.FindByIDAndTeam(ctx, task.ID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	dto := s.toTaskDetailDTO(loaded, userID)
+	return &dto, nil
+}
+
 // GetDayTasks 获取某一天团队所有成员的事务列表（支持状态与成员筛选）。
 // 当查询日期为「今天」时，自动包含所有截至今天仍未完成的任务（即使其结束日期已过）。
 func (s *TaskService) GetDayTasks(
@@ -309,19 +513,25 @@ func (s *TaskService) GetDayTasks(
 		return nil, err
 	}
 
+	targetDateStr := targetDate.Format("2006-01-02")
 	todayStr := s.todayDate().Format("2006-01-02")
-	isToday := targetDate.Format("2006-01-02") == todayStr
+	isToday := targetDateStr == todayStr
 
 	allDayTasks, err := s.taskRepo.ListByDate(ctx, teamID, targetDate, isToday, "", nil)
 	if err != nil {
 		return nil, err
 	}
 
-	summary := DayTaskSummary{Total: len(allDayTasks)}
+	summary := DayTaskSummary{}
 	items := make([]TaskDetailDTO, 0, len(allDayTasks))
 
 	for i := range allDayTasks {
 		t := &allDayTasks[i]
+		if !taskAppearsOnCalendarDay(*t, targetDateStr, todayStr, s.loc) {
+			continue
+		}
+
+		summary.Total++
 		if t.Status == model.TaskStatusDone {
 			summary.Done++
 		} else {
@@ -809,11 +1019,14 @@ func (s *TaskService) toTaskDetailDTO(t *model.Task, currentUserID uint64) TaskD
 		creatorName = t.Creator.Name
 	}
 
-	isUnassigned := t.AssigneeID == nil
+	isUnassigned := !t.IsActivity && t.AssigneeID == nil
 	var assigneeID uint64
 	assigneeName := "未指定"
 	assigneeShort := "待"
-	if !isUnassigned {
+	if t.IsActivity {
+		assigneeName = "全员活动日"
+		assigneeShort = "活"
+	} else if !isUnassigned {
 		assigneeID = *t.AssigneeID
 		if t.Assignee != nil {
 			assigneeName = t.Assignee.Name
@@ -859,6 +1072,7 @@ func (s *TaskService) toTaskDetailDTO(t *model.Task, currentUserID uint64) TaskD
 		AssigneeID:     assigneeID,
 		AssigneeName:   assigneeName,
 		AssigneeShort:  assigneeShort,
+		IsActivity:     t.IsActivity,
 		IsUnassigned:   isUnassigned,
 		IsMine:         assigneeMatches(t.AssigneeID, currentUserID),
 		IsDispatched:   t.IsDispatched,
@@ -889,4 +1103,29 @@ func firstLine(s string) string {
 		return strings.TrimSpace(trimmed[:idx])
 	}
 	return trimmed
+}
+
+func priorityShortLabel(p int16) string {
+	switch p {
+	case model.TaskPriorityHigh:
+		return "紧急"
+	case model.TaskPriorityLow:
+		return "普通"
+	default:
+		return "重要"
+	}
+}
+
+func formatShortChineseDateRange(start, end time.Time) string {
+	sStr := start.Format("2006-01-02")
+	eStr := end.Format("2006-01-02")
+	sm, sd := int(start.Month()), start.Day()
+	if eStr <= sStr {
+		return fmt.Sprintf("%d月%d日", sm, sd)
+	}
+	em, ed := int(end.Month()), end.Day()
+	if sm == em && start.Year() == end.Year() {
+		return fmt.Sprintf("%d月%d-%d日", sm, sd, ed)
+	}
+	return fmt.Sprintf("%d月%d日-%d月%d日", sm, sd, em, ed)
 }
