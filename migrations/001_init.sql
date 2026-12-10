@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
     name VARCHAR(50) NOT NULL,
     title VARCHAR(60) NOT NULL DEFAULT '',
     wx_openid VARCHAR(64),
+    subscribe_quota INT NOT NULL DEFAULT 0,
     role VARCHAR(20) NOT NULL DEFAULT 'member',
     status SMALLINT NOT NULL DEFAULT 1,
     last_login_at TIMESTAMPTZ,

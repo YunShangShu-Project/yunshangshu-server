@@ -51,6 +51,7 @@ func Setup(
 		authed.Use(middleware.Auth(jwtManager, userRepo))
 		{
 			authed.GET("/auth/me", h.Auth.Me)
+			authed.POST("/auth/subscribe-quota", h.Auth.AddSubscribeQuota)
 			authed.GET("/team/members", h.Team.ListMembers)
 
 			// 工作事务与任务大堂模块

@@ -25,13 +25,25 @@ type LoginRequest struct {
 }
 
 type UserProfileDTO struct {
-	ID        uint64 `json:"id"`
-	TeamID    uint64 `json:"team_id"`
-	Name      string `json:"name"`
-	ShortName string `json:"short_name"`
-	Phone     string `json:"phone"`
-	Title     string `json:"title"`
-	Role      string `json:"role"`
+	ID             uint64 `json:"id"`
+	TeamID         uint64 `json:"team_id"`
+	Name           string `json:"name"`
+	ShortName      string `json:"short_name"`
+	Phone          string `json:"phone"`
+	Title          string `json:"title"`
+	Role           string `json:"role"`
+	SubscribeQuota int    `json:"subscribe_quota"`
+	WxBound        bool   `json:"wx_bound"`
+}
+
+type AddSubscribeQuotaRequest struct {
+	Delta     int    `json:"delta"`
+	LoginCode string `json:"login_code"`
+}
+
+type SubscribeQuotaResponse struct {
+	SubscribeQuota int  `json:"subscribe_quota"`
+	WxBound        bool `json:"wx_bound"`
 }
 
 type TeamDTO struct {
@@ -121,6 +133,8 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest) (*LoginRespon
 
 	if err := s.userRepo.UpdateLoginInfo(ctx, user.ID, openIDPtr, time.Now()); err != nil {
 		log.Printf("[auth] update login info failed for user=%d: %v", user.ID, err)
+	} else if openIDPtr != nil {
+		user.WxOpenID = openIDPtr
 	}
 
 	token, ttl, err := s.jwtManager.Generate(user.ID, team.ID, user.Role)
@@ -170,15 +184,63 @@ func (s *AuthService) GetProfile(ctx context.Context, userID uint64) (*MeRespons
 	}, nil
 }
 
+// AddSubscribeQuota 用户通过微信订阅消息授权后，递增剩余提醒额度，并按需静默补绑 wx_openid。
+func (s *AuthService) AddSubscribeQuota(ctx context.Context, userID uint64, req AddSubscribeQuotaRequest) (*SubscribeQuotaResponse, error) {
+	delta := req.Delta
+	if delta == 0 {
+		delta = 1
+	}
+	if delta < 1 || delta > 10 {
+		return nil, NewAppError(http.StatusBadRequest, "INVALID_PARAM", "单次增加额度需在 1~10 之间")
+	}
+
+	user, err := s.userRepo.FindByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrUnauthorized
+		}
+		return nil, err
+	}
+	if user.Status != model.UserStatusActive {
+		return nil, ErrUserDisabled
+	}
+
+	wxBound := user.WxOpenID != nil && *user.WxOpenID != ""
+	if code := strings.TrimSpace(req.LoginCode); code != "" && s.wxClient != nil && s.wxClient.IsConfigured() {
+		openID, wxErr := s.wxClient.Code2Session(ctx, code)
+		if wxErr != nil {
+			log.Printf("[auth] bind wx openid on subscribe failed for user=%d: %v", user.ID, wxErr)
+		} else if openID != "" {
+			if err := s.userRepo.UpdateWxOpenID(ctx, user.ID, openID); err != nil {
+				log.Printf("[auth] update wx openid failed for user=%d: %v", user.ID, err)
+			} else {
+				wxBound = true
+			}
+		}
+	}
+
+	newQuota, err := s.userRepo.IncrementSubscribeQuota(ctx, user.ID, delta)
+	if err != nil {
+		return nil, err
+	}
+
+	return &SubscribeQuotaResponse{
+		SubscribeQuota: newQuota,
+		WxBound:        wxBound,
+	}, nil
+}
+
 func toUserProfileDTO(u *model.User) UserProfileDTO {
 	return UserProfileDTO{
-		ID:        u.ID,
-		TeamID:    u.TeamID,
-		Name:      u.Name,
-		ShortName: u.ShortName(),
-		Phone:     maskPhone(u.Phone),
-		Title:     u.Title,
-		Role:      u.Role,
+		ID:             u.ID,
+		TeamID:         u.TeamID,
+		Name:           u.Name,
+		ShortName:      u.ShortName(),
+		Phone:          maskPhone(u.Phone),
+		Title:          u.Title,
+		Role:           u.Role,
+		SubscribeQuota: u.SubscribeQuota,
+		WxBound:        u.WxOpenID != nil && *u.WxOpenID != "",
 	}
 }
 

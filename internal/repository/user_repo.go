@@ -19,6 +19,9 @@ type UserRepository interface {
 	ListActiveByTeam(ctx context.Context, teamID uint64) ([]model.User, error)
 	ListAll(ctx context.Context, teamID *uint64) ([]model.User, error)
 	UpdateLoginInfo(ctx context.Context, userID uint64, openID *string, loginAt time.Time) error
+	UpdateWxOpenID(ctx context.Context, userID uint64, openID string) error
+	IncrementSubscribeQuota(ctx context.Context, userID uint64, delta int) (int, error)
+	ResetSubscribeQuota(ctx context.Context, userID uint64) error
 	UpdateStatus(ctx context.Context, userID uint64, status int16) error
 }
 
@@ -105,6 +108,39 @@ func (r *userRepo) UpdateLoginInfo(ctx context.Context, userID uint64, openID *s
 		updates["wx_openid"] = *openID
 	}
 	return r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", userID).Updates(updates).Error
+}
+
+func (r *userRepo) UpdateWxOpenID(ctx context.Context, userID uint64, openID string) error {
+	return r.db.WithContext(ctx).
+		Model(&model.User{}).
+		Where("id = ?", userID).
+		Updates(map[string]any{
+			"wx_openid":  openID,
+			"updated_at": time.Now(),
+		}).Error
+}
+
+func (r *userRepo) IncrementSubscribeQuota(ctx context.Context, userID uint64, delta int) (int, error) {
+	var quota int
+	err := r.db.WithContext(ctx).Raw(
+		`UPDATE users
+		 SET subscribe_quota = GREATEST(subscribe_quota + ?, 0),
+		     updated_at = ?
+		 WHERE id = ?
+		 RETURNING subscribe_quota`,
+		delta, time.Now(), userID,
+	).Scan(&quota).Error
+	return quota, err
+}
+
+func (r *userRepo) ResetSubscribeQuota(ctx context.Context, userID uint64) error {
+	return r.db.WithContext(ctx).
+		Model(&model.User{}).
+		Where("id = ?", userID).
+		Updates(map[string]any{
+			"subscribe_quota": 0,
+			"updated_at":      time.Now(),
+		}).Error
 }
 
 func (r *userRepo) UpdateStatus(ctx context.Context, userID uint64, status int16) error {

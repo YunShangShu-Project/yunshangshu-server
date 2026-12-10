@@ -16,9 +16,10 @@ type User struct {
 	TeamID      uint64     `gorm:"not null;uniqueIndex:idx_users_team_phone,priority:1;index" json:"team_id"`
 	Phone       string     `gorm:"type:varchar(20);not null;uniqueIndex:idx_users_team_phone,priority:2" json:"phone"`
 	Name        string     `gorm:"type:varchar(50);not null" json:"name"`
-	Title       string     `gorm:"type:varchar(60);not null;default:''" json:"title"`
-	WxOpenID    *string    `gorm:"type:varchar(64);index" json:"-"`
-	Role        string     `gorm:"type:varchar(20);not null;default:'member'" json:"role"`
+	Title          string     `gorm:"type:varchar(60);not null;default:''" json:"title"`
+	WxOpenID       *string    `gorm:"type:varchar(64);index" json:"-"`
+	SubscribeQuota int        `gorm:"not null;default:0" json:"subscribe_quota"`
+	Role           string     `gorm:"type:varchar(20);not null;default:'member'" json:"role"`
 	Status      int16      `gorm:"type:smallint;not null;default:1" json:"status"`
 	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
 	CreatedAt   time.Time  `gorm:"not null" json:"created_at"`

@@ -183,3 +183,36 @@ func TestFormatShortChineseDateRange(t *testing.T) {
 		t.Fatalf("expected 2月1日-3月5日, got %s", got)
 	}
 }
+
+func TestBuildDispatchSubscribeData(t *testing.T) {
+	data := buildDispatchSubscribeData(DispatchNotifyPayload{
+		Content:      "这是一条非常长的测试待办事项提醒内容超过二十个字符截断检查\n第二行",
+		Remark:       "由林晓发起 · 紧急",
+		CreatedTime:  "2026-12-10 14:56",
+		DueTime:      "2026-12-12 23:59",
+		AssigneeName: "陈默",
+	})
+
+	if len([]rune(data["thing2"]["value"])) > 20 {
+		t.Fatalf("thing2 exceeds 20 runes: %q", data["thing2"]["value"])
+	}
+	if data["thing4"]["value"] != "由林晓发起 · 紧急" {
+		t.Fatalf("unexpected thing4: %q", data["thing4"]["value"])
+	}
+	if data["time9"]["value"] != "2026-12-10 14:56" {
+		t.Fatalf("unexpected time9: %q", data["time9"]["value"])
+	}
+	if data["time3"]["value"] != "2026-12-12 23:59" {
+		t.Fatalf("unexpected time3: %q", data["time3"]["value"])
+	}
+	if data["thing18"]["value"] != "陈默" {
+		t.Fatalf("unexpected thing18: %q", data["thing18"]["value"])
+	}
+
+	if !(&WeChatAPIError{ErrCode: 43101, ErrMsg: "user refuse"}).IsQuotaExhausted() {
+		t.Fatalf("expected 43101 to be treated as quota exhausted")
+	}
+	if (&WeChatAPIError{ErrCode: 47003, ErrMsg: "argument invalid"}).IsQuotaExhausted() {
+		t.Fatalf("did not expect 47003 to be treated as quota exhausted")
+	}
+}

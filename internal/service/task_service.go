@@ -824,25 +824,44 @@ func (s *TaskService) DispatchTask(ctx context.Context, teamID, dispatcherID uin
 		return nil, err
 	}
 
-	// 若指定了具体接收成员，异步下发微信订阅通知
+	// 若指定了具体接收成员，异步下发微信订阅通知，并根据发送结果扣减/同步剩余提醒额度
 	if assignee != nil && s.wxClient != nil && assignee.WxOpenID != nil && *assignee.WxOpenID != "" {
 		dispatcherName := "团队成员"
 		if loaded.Creator != nil && loaded.Creator.Name != "" {
 			dispatcherName = loaded.Creator.Name
 		}
+		createdAtLocal := loaded.CreatedAt.In(s.loc)
+		dueDate := loaded.EffectiveEndDate()
+		remark := fmt.Sprintf("由%s发起 · %s", dispatcherName, model.PriorityToLabel(loaded.Priority))
 		payload := DispatchNotifyPayload{
-			OpenID:         *assignee.WxOpenID,
-			TaskDate:       loaded.TaskDate.Format("2006-01-02"),
-			Content:        loaded.Content,
-			DispatcherName: dispatcherName,
-			PriorityLabel:  model.PriorityToLabel(loaded.Priority),
-			PagePath:       fmt.Sprintf("pages/task-day/task-day?date=%s", loaded.TaskDate.Format("2006-01-02")),
+			OpenID:       *assignee.WxOpenID,
+			Content:      loaded.Content,
+			Remark:       remark,
+			CreatedTime:  createdAtLocal.Format("2006-01-02 15:04"),
+			DueTime:      dueDate.Format("2006-01-02") + " 23:59",
+			AssigneeName: assignee.Name,
+			PagePath:     fmt.Sprintf("pages/task-day/task-day?date=%s", loaded.TaskDate.Format("2006-01-02")),
 		}
+		assigneeIDVal := assignee.ID
+		taskIDVal := loaded.ID
 		go func() {
 			notifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if err := s.wxClient.SendDispatchNotification(notifyCtx, payload); err != nil {
-				log.Printf("[dispatch] send wechat notify failed for task=%d assignee=%d: %v", loaded.ID, assignee.ID, err)
+			sent, err := s.wxClient.SendDispatchNotification(notifyCtx, payload)
+			if err != nil {
+				log.Printf("[dispatch] send wechat notify failed for task=%d assignee=%d: %v", taskIDVal, assigneeIDVal, err)
+				var wxErr *WeChatAPIError
+				if errors.As(err, &wxErr) && wxErr.IsQuotaExhausted() {
+					if resetErr := s.userRepo.ResetSubscribeQuota(notifyCtx, assigneeIDVal); resetErr != nil {
+						log.Printf("[dispatch] reset subscribe quota failed for user=%d: %v", assigneeIDVal, resetErr)
+					}
+				}
+				return
+			}
+			if sent {
+				if _, decErr := s.userRepo.IncrementSubscribeQuota(notifyCtx, assigneeIDVal, -1); decErr != nil {
+					log.Printf("[dispatch] decrement subscribe quota failed for user=%d: %v", assigneeIDVal, decErr)
+				}
 			}
 		}()
 	}

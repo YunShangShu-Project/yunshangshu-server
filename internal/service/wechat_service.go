@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,16 +18,31 @@ import (
 type WeChatClient interface {
 	IsConfigured() bool
 	Code2Session(ctx context.Context, code string) (string, error)
-	SendDispatchNotification(ctx context.Context, msg DispatchNotifyPayload) error
+	SendDispatchNotification(ctx context.Context, msg DispatchNotifyPayload) (bool, error)
+}
+
+// WeChatAPIError 封装微信接口返回的业务错误码，便于识别 43101（用户无可用订阅额度/拒绝接收）等状态。
+type WeChatAPIError struct {
+	ErrCode int
+	ErrMsg  string
+}
+
+func (e *WeChatAPIError) Error() string {
+	return fmt.Sprintf("wechat subscribe send error %d: %s", e.ErrCode, e.ErrMsg)
+}
+
+func (e *WeChatAPIError) IsQuotaExhausted() bool {
+	return e != nil && e.ErrCode == 43101
 }
 
 type DispatchNotifyPayload struct {
-	OpenID         string
-	TaskDate       string
-	Content        string
-	DispatcherName string
-	PriorityLabel  string
-	PagePath       string
+	OpenID       string
+	Content      string // 提醒内容 -> thing2
+	Remark       string // 备注 -> thing4
+	CreatedTime  string // 创建日期 -> time9 (YYYY-MM-DD HH:mm)
+	DueTime      string // 到期日期 -> time3 (YYYY-MM-DD HH:mm)
+	AssigneeName string // 事件执行人 -> thing18
+	PagePath     string
 }
 
 type weChatClient struct {
@@ -150,17 +166,42 @@ type subscribeResp struct {
 	ErrMsg  string `json:"errmsg"`
 }
 
+// buildDispatchSubscribeData 构造微信「待办事项提醒（模板编号 4890）」的字段映射：
+// thing2: 提醒内容, thing4: 备注, time9: 创建日期, time3: 到期日期, thing18: 事件执行人
+func buildDispatchSubscribeData(msg DispatchNotifyPayload) map[string]map[string]string {
+	content := cleanTemplateText(msg.Content, "新待办事项")
+	remark := cleanTemplateText(msg.Remark, "请及时查看并确认")
+	assignee := cleanTemplateText(msg.AssigneeName, "团队成员")
+
+	return map[string]map[string]string{
+		"thing2":  {"value": truncateRunes(content, 20)},
+		"thing4":  {"value": truncateRunes(remark, 20)},
+		"time9":   {"value": strings.TrimSpace(msg.CreatedTime)},
+		"time3":   {"value": strings.TrimSpace(msg.DueTime)},
+		"thing18": {"value": truncateRunes(assignee, 20)},
+	}
+}
+
+func cleanTemplateText(s, fallback string) string {
+	cleaned := strings.TrimSpace(strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s))
+	if cleaned == "" {
+		return fallback
+	}
+	return cleaned
+}
+
 // SendDispatchNotification 调用微信一次性订阅消息接口，向被派遣成员发送微信服务通知。
-func (w *weChatClient) SendDispatchNotification(ctx context.Context, msg DispatchNotifyPayload) error {
+// 返回 sent=true 表示微信已受理下发（消耗 1 次提醒额度）；未配置或缺少 openid 时返回 (false, nil)。
+func (w *weChatClient) SendDispatchNotification(ctx context.Context, msg DispatchNotifyPayload) (bool, error) {
 	if !w.IsConfigured() || w.cfg.DispatchTemplateID == "" || msg.OpenID == "" {
 		log.Printf("[wechat] skip dispatch notification: configured=%v template=%v has_openid=%v",
 			w.IsConfigured(), w.cfg.DispatchTemplateID != "", msg.OpenID != "")
-		return nil
+		return false, nil
 	}
 
 	token, err := w.getAccessToken(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	payload := map[string]any{
@@ -169,40 +210,35 @@ func (w *weChatClient) SendDispatchNotification(ctx context.Context, msg Dispatc
 		"page":              msg.PagePath,
 		"miniprogram_state": w.cfg.MiniProgramState,
 		"lang":              "zh_CN",
-		"data": map[string]map[string]string{
-			"thing1": {"value": truncateRunes(msg.Content, 20)},
-			"thing2": {"value": truncateRunes(msg.DispatcherName, 20)},
-			"date3":  {"value": msg.TaskDate},
-			"thing4": {"value": truncateRunes(msg.PriorityLabel, 20)},
-		},
+		"data":              buildDispatchSubscribeData(msg),
 	}
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	endpoint := fmt.Sprintf("https://api.weixin.qq.com/cgi-bin/message/subscribe/send?access_token=%s", url.QueryEscape(token))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := w.httpClient.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 
 	var result subscribeResp
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return err
+		return false, err
 	}
 	if result.ErrCode != 0 {
-		return fmt.Errorf("wechat subscribe send error %d: %s", result.ErrCode, result.ErrMsg)
+		return false, &WeChatAPIError{ErrCode: result.ErrCode, ErrMsg: result.ErrMsg}
 	}
-	return nil
+	return true, nil
 }
 
 func truncateRunes(s string, maxLen int) string {

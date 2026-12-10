@@ -38,3 +38,20 @@ func (h *AuthHandler) Me(c *gin.Context) {
 	}
 	OK(c, resp)
 }
+
+func (h *AuthHandler) AddSubscribeQuota(c *gin.Context) {
+	var req service.AddSubscribeQuotaRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			BadRequest(c, "订阅额度参数格式不正确")
+			return
+		}
+	}
+
+	resp, err := h.authSvc.AddSubscribeQuota(c.Request.Context(), middleware.CurrentUserID(c), req)
+	if err != nil {
+		HandleError(c, err)
+		return
+	}
+	OK(c, resp)
+}
