@@ -49,6 +49,19 @@ func NewPostgres(cfg config.PostgresConfig, isDebug bool) (*gorm.DB, error) {
 
 // AutoMigrate 自动同步核心业务表结构与索引。
 func AutoMigrate(db *gorm.DB) error {
+	// 兼容旧库：早期 GORM 将 User.WxOpenID 自动映射为 wx_open_id，启动时自动迁移为 wx_openid
+	if db.Migrator().HasTable(&model.User{}) {
+		hasOld := db.Migrator().HasColumn(&model.User{}, "wx_open_id")
+		hasNew := db.Migrator().HasColumn(&model.User{}, "wx_openid")
+		if hasOld && !hasNew {
+			if err := db.Exec("ALTER TABLE users RENAME COLUMN wx_open_id TO wx_openid").Error; err != nil {
+				return fmt.Errorf("rename users.wx_open_id to wx_openid: %w", err)
+			}
+		} else if hasOld && hasNew {
+			_ = db.Exec("UPDATE users SET wx_openid = wx_open_id WHERE (wx_openid IS NULL OR wx_openid = '') AND wx_open_id IS NOT NULL AND wx_open_id <> ''").Error
+		}
+	}
+
 	if err := db.AutoMigrate(
 		&model.Admin{},
 		&model.Team{},

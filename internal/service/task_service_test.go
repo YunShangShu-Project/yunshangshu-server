@@ -188,8 +188,8 @@ func TestBuildDispatchSubscribeData(t *testing.T) {
 	data := buildDispatchSubscribeData(DispatchNotifyPayload{
 		Content:      "这是一条非常长的测试待办事项提醒内容超过二十个字符截断检查\n第二行",
 		Remark:       "由林晓发起 · 紧急",
-		CreatedTime:  "2026-12-10 14:56",
-		DueTime:      "2026-12-12 23:59",
+		CreatedTime:  "2026年12月10日 14:56",
+		DueTime:      "2026年12月12日 23:59",
 		AssigneeName: "陈默",
 	})
 
@@ -199,10 +199,10 @@ func TestBuildDispatchSubscribeData(t *testing.T) {
 	if data["thing4"]["value"] != "由林晓发起 · 紧急" {
 		t.Fatalf("unexpected thing4: %q", data["thing4"]["value"])
 	}
-	if data["time9"]["value"] != "2026-12-10 14:56" {
+	if data["time9"]["value"] != "2026年12月10日 14:56" {
 		t.Fatalf("unexpected time9: %q", data["time9"]["value"])
 	}
-	if data["time3"]["value"] != "2026-12-12 23:59" {
+	if data["time3"]["value"] != "2026年12月12日 23:59" {
 		t.Fatalf("unexpected time3: %q", data["time3"]["value"])
 	}
 	if data["thing18"]["value"] != "陈默" {

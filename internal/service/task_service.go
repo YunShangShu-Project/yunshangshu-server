@@ -843,45 +843,52 @@ func (s *TaskService) DispatchTask(ctx context.Context, teamID, dispatcherID uin
 	}
 
 	// 若指定了具体接收成员，异步下发微信订阅通知，并根据发送结果扣减/同步剩余提醒额度
-	if assignee != nil && s.wxClient != nil && assignee.WxOpenID != nil && *assignee.WxOpenID != "" {
-		dispatcherName := "团队成员"
-		if loaded.Creator != nil && loaded.Creator.Name != "" {
-			dispatcherName = loaded.Creator.Name
-		}
-		createdAtLocal := loaded.CreatedAt.In(s.loc)
-		dueDate := loaded.EffectiveEndDate()
-		remark := fmt.Sprintf("由%s发起 · %s", dispatcherName, model.PriorityToLabel(loaded.Priority))
-		payload := DispatchNotifyPayload{
-			OpenID:       *assignee.WxOpenID,
-			Content:      loaded.Content,
-			Remark:       remark,
-			CreatedTime:  createdAtLocal.Format("2006-01-02 15:04"),
-			DueTime:      dueDate.Format("2006-01-02") + " 23:59",
-			AssigneeName: assignee.Name,
-			PagePath:     fmt.Sprintf("pages/task-day/task-day?date=%s", loaded.TaskDate.Format("2006-01-02")),
-		}
-		assigneeIDVal := assignee.ID
-		taskIDVal := loaded.ID
-		go func() {
-			notifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			sent, err := s.wxClient.SendDispatchNotification(notifyCtx, payload)
-			if err != nil {
-				log.Printf("[dispatch] send wechat notify failed for task=%d assignee=%d: %v", taskIDVal, assigneeIDVal, err)
-				var wxErr *WeChatAPIError
-				if errors.As(err, &wxErr) && wxErr.IsQuotaExhausted() {
-					if resetErr := s.userRepo.ResetSubscribeQuota(notifyCtx, assigneeIDVal); resetErr != nil {
-						log.Printf("[dispatch] reset subscribe quota failed for user=%d: %v", assigneeIDVal, resetErr)
+	if assignee != nil && s.wxClient != nil {
+		if assignee.WxOpenID == nil || *assignee.WxOpenID == "" {
+			log.Printf("[dispatch] skip wechat notify: task=%d assignee=%d (%s) has empty wx_openid", loaded.ID, assignee.ID, assignee.Name)
+		} else {
+			dispatcherName := "团队成员"
+			if loaded.Creator != nil && loaded.Creator.Name != "" {
+				dispatcherName = loaded.Creator.Name
+			}
+			createdAtLocal := loaded.CreatedAt.In(s.loc)
+			dueDate := loaded.EffectiveEndDate()
+			remark := fmt.Sprintf("由%s发起 · %s", dispatcherName, model.PriorityToLabel(loaded.Priority))
+			payload := DispatchNotifyPayload{
+				OpenID:       *assignee.WxOpenID,
+				Content:      loaded.Content,
+				Remark:       remark,
+				CreatedTime:  createdAtLocal.Format("2006年01月02日 15:04"),
+				DueTime:      dueDate.Format("2006年01月02日") + " 23:59",
+				AssigneeName: assignee.Name,
+				PagePath:     fmt.Sprintf("pages/task-day/task-day?date=%s", loaded.TaskDate.Format("2006-01-02")),
+			}
+			assigneeIDVal := assignee.ID
+			taskIDVal := loaded.ID
+			go func() {
+				notifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				sent, err := s.wxClient.SendDispatchNotification(notifyCtx, payload)
+				if err != nil {
+					log.Printf("[dispatch] send wechat notify failed for task=%d assignee=%d: %v", taskIDVal, assigneeIDVal, err)
+					var wxErr *WeChatAPIError
+					if errors.As(err, &wxErr) && wxErr.IsQuotaExhausted() {
+						if resetErr := s.userRepo.ResetSubscribeQuota(notifyCtx, assigneeIDVal); resetErr != nil {
+							log.Printf("[dispatch] reset subscribe quota failed for user=%d: %v", assigneeIDVal, resetErr)
+						}
+					}
+					return
+				}
+				if sent {
+					remaining, decErr := s.userRepo.IncrementSubscribeQuota(notifyCtx, assigneeIDVal, -1)
+					if decErr != nil {
+						log.Printf("[dispatch] decrement subscribe quota failed for user=%d: %v", assigneeIDVal, decErr)
+					} else {
+						log.Printf("[dispatch] sent wechat notify ok: task=%d assignee=%d remaining_quota=%d", taskIDVal, assigneeIDVal, remaining)
 					}
 				}
-				return
-			}
-			if sent {
-				if _, decErr := s.userRepo.IncrementSubscribeQuota(notifyCtx, assigneeIDVal, -1); decErr != nil {
-					log.Printf("[dispatch] decrement subscribe quota failed for user=%d: %v", assigneeIDVal, decErr)
-				}
-			}
-		}()
+			}()
+		}
 	}
 
 	dto := s.toTaskDetailDTO(loaded, dispatcherID)

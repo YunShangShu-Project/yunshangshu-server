@@ -17,7 +17,7 @@ type User struct {
 	Phone       string     `gorm:"type:varchar(20);not null;uniqueIndex:idx_users_team_phone,priority:2" json:"phone"`
 	Name        string     `gorm:"type:varchar(50);not null" json:"name"`
 	Title          string     `gorm:"type:varchar(60);not null;default:''" json:"title"`
-	WxOpenID       *string    `gorm:"type:varchar(64);index" json:"-"`
+	WxOpenID       *string    `gorm:"column:wx_openid;type:varchar(64);index" json:"-"`
 	SubscribeQuota int        `gorm:"not null;default:0" json:"subscribe_quota"`
 	Role           string     `gorm:"type:varchar(20);not null;default:'member'" json:"role"`
 	Status      int16      `gorm:"type:smallint;not null;default:1" json:"status"`
